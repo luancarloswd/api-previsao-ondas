@@ -11,16 +11,22 @@ def as_float(v):
         return None
 
 
+def _num(d, *path):
+    cur = d or {}
+    for k in path:
+        cur = (cur or {}).get(k)
+    return as_float(cur)
+
+
 def deg_to_cardinal(deg):
-    # 16 rumos com UPPER_UNDERSCORE
+    if deg is None:
+        return None
     dirs = [
         "NORTH", "NORTH_NORTHEAST", "NORTHEAST", "EAST_NORTHEAST",
         "EAST", "EAST_SOUTHEAST", "SOUTHEAST", "SOUTH_SOUTHEAST",
         "SOUTH", "SOUTH_SOUTHWEST", "SOUTHWEST", "WEST_SOUTHWEST",
         "WEST", "WEST_NORTHWEST", "NORTHWEST", "NORTH_NORTHWEST"
     ]
-    if deg is None:
-        return None
     i = int((deg % 360) / 22.5 + 0.5) % 16
     return dirs[i]
 
@@ -75,47 +81,40 @@ def _doc_to_beach(doc):
 
 def get_forecast_data(lat, lon):
     try:
-        marine = requests.get(
+        m = requests.get(
             "https://marine-api.open-meteo.com/v1/marine",
             params=dict(
                 latitude=lat, longitude=lon, timezone=TIMEZONE, forecast_days=1,
                 hourly="wave_height,wave_direction,wave_period,sea_surface_temperature",
             ),
-            timeout=20
+            timeout=20,
         ).json()
-        weather = requests.get(
+        w = requests.get(
             "https://api.open-meteo.com/v1/forecast",
             params=dict(
                 latitude=lat, longitude=lon, timezone=TIMEZONE, forecast_days=1,
                 hourly="temperature_2m,wind_speed_10m,wind_direction_10m",
             ),
-            timeout=20
+            timeout=20,
         ).json()
-        times = marine.get("hourly", {}).get("time") or []
-        h = marine.get("hourly", {})
-        w = weather.get("hourly", {})
+        times = (m.get("hourly", {}) or {}).get("time") or []
+        hm = m.get("hourly", {}) or {}
+        hw = w.get("hourly", {}) or {}
         out = []
         for i in range(len(times)):
             out.append({
                 "time": times[i],
-                "wave_height_m": as_float((h.get("wave_height") or [None])[i]),
-                "wave_period_s": as_float((h.get("wave_period") or [None])[i]),
-                "wave_direction_deg": as_float((h.get("wave_direction") or [None])[i]),
-                "sea_surface_temperature_c": as_float((h.get("sea_surface_temperature") or [None])[i]),
-                "air_temperature_c": as_float((w.get("temperature_2m") or [None])[i]),
-                "wind_speed_kmh": as_float((w.get("wind_speed_10m") or [None])[i]),
-                "wind_direction_deg": as_float((w.get("wind_direction_10m") or [None])[i]),
+                "wave_height_m": as_float((hm.get("wave_height") or [None])[i]),
+                "wave_period_s": as_float((hm.get("wave_period") or [None])[i]),
+                "wave_direction_deg": as_float((hm.get("wave_direction") or [None])[i]),
+                "sea_surface_temperature_c": as_float((hm.get("sea_surface_temperature") or [None])[i]),
+                "air_temperature_c": as_float((hw.get("temperature_2m") or [None])[i]),
+                "wind_speed_kmh": as_float((hw.get("wind_speed_10m") or [None])[i]),
+                "wind_direction_deg": as_float((hw.get("wind_direction_10m") or [None])[i]),
             })
         return out
     except Exception:
         return []
-
-
-def _val(d, *keys):
-    cur = d or {}
-    for k in keys:
-        cur = (cur or {}).get(k)
-    return cur
 
 
 def get_google_weather_data(lat, lon):
@@ -123,17 +122,20 @@ def get_google_weather_data(lat, lon):
         return {}
     try:
         url = "https://weather.googleapis.com/v1/currentConditions:lookup"
-        params = {"location.latitude": float(lat), "location.longitude": float(lon)}
-        headers = {
+        hdr = {
             "Content-Type": "application/json",
             "X-Goog-Api-Key": GOOGLE_API_KEY,
-            "X-Goog-FieldMask": "currentConditions",  # evita 400
+            "X-Goog-FieldMask": "currentConditions",
         }
-        r = requests.get(url, params=params, headers=headers, timeout=12)
+        r = requests.get(
+            url,
+            params={"location.latitude": float(lat), "location.longitude": float(lon)},
+            headers=hdr,
+            timeout=12,
+        )
         if r.status_code >= 400 or "application/json" not in r.headers.get("content-type", ""):
             return {}
         data = r.json() if r.content else {}
-
         cc = {}
         if isinstance(data, dict):
             v = data.get("currentConditions")
@@ -141,51 +143,35 @@ def get_google_weather_data(lat, lon):
                 cc = v[0]
             elif isinstance(v, dict):
                 cc = v
+            else:
+                cc = data
 
-        # helpers numéricos
-        def num(*k):
-            return as_float(_val(cc, *k))
+        condition = (cc.get("weatherCondition", {}) or {}).get("type") or ""
+        condition_up = condition.upper()
+        icon_url = f"https://maps.gstatic.com/weather/v1/{condition.lower()}" if condition else None
 
-        def txt(*k):
-            v = _val(cc, *k)
-            return v if isinstance(v, str) else None
-
-        cond_type = txt("weatherCondition", "type")
-        cond_desc = txt("weatherCondition", "description", "text")
-        # alguns responses trazem icon/uri; se não vier, mantenha None
-        icon_url = txt("weatherCondition", "iconUrl") or txt("weatherIcon", "url") or None
-
-        wind_deg = num("wind", "direction", "degrees")
-        wind_cardinal = deg_to_cardinal(wind_deg)
-
-        # tentar units padrões; km/h, km, mm
-        wind_speed = num("wind", "speed", "value")
-        wind_gust = num("wind", "gust", "value")
-        visibility_km = num("visibility", "value")
-        precip_mm = num("precipitation", "intensity", "value")
-        rain_prob = num("precipitation", "probability", "percent")
-
+        wind_deg = _num(cc, "wind", "direction", "degrees")
         return {
-            "condition_text": cond_desc,
+            "condition_text": (cc.get("weatherCondition", {}) or {}).get("description", {}).get("text"),
             "icon_url": icon_url,
-            "temperature_c": num("temperature", "degrees"),
-            "apparent_temperature_c": num("feelsLikeTemperature", "degrees"),
-            "dew_point_c": num("dewPoint", "degrees"),
-            "heat_index_c": num("heatIndex", "degrees"),
-            "wind_chill_c": num("windChill", "degrees"),
-            "humidity_percent": num("relativeHumidity"),
-            "uv_index": num("uvIndex"),
-            "pressure_mbar": num("airPressure", "meanSeaLevelMillibars"),
+            "temperature_c": _num(cc, "temperature", "degrees"),
+            "apparent_temperature_c": _num(cc, "feelsLikeTemperature", "degrees"),
+            "dew_point_c": _num(cc, "dewPoint", "degrees"),
+            "heat_index_c": _num(cc, "heatIndex", "degrees"),
+            "wind_chill_c": _num(cc, "windChill", "degrees"),
+            "humidity_percent": _num(cc, "relativeHumidity"),
+            "uv_index": _num(cc, "uvIndex"),
+            "pressure_mbar": _num(cc, "airPressure", "meanSeaLevelMillibars"),
             "wind_direction": wind_deg,
-            "wind_cardinal": wind_cardinal,
-            "wind_speed_kmh": wind_speed,
-            "wind_gust_kmh": wind_gust,
-            "visibility_km": visibility_km,
-            "cloud_cover": num("cloudCover", "percent"),
-            "thunder_probability": num("thunderstormProbability", "percent"),
-            "precipitation_mm": precip_mm,
-            "rain_probability": rain_prob,
-            "condition": (cond_type or "").upper() if cond_type else None,
+            "wind_cardinal": deg_to_cardinal(wind_deg),
+            "wind_speed_kmh": _num(cc, "wind", "speed", "value"),
+            "wind_gust_kmh": _num(cc, "wind", "gust", "value"),
+            "visibility_km": _num(cc, "visibility", "value"),
+            "cloud_cover": _num(cc, "cloudCover", "percent"),
+            "thunder_probability": _num(cc, "thunderstormProbability", "percent"),
+            "precipitation_mm": _num(cc, "precipitation", "intensity", "value"),
+            "rain_probability": _num(cc, "precipitation", "probability", "percent"),
+            "condition": condition_up or None,
         }
     except Exception:
         return {}
