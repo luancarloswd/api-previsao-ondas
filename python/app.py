@@ -1,168 +1,139 @@
-from flask import Flask, request, jsonify
-from flask_pymongo import PyMongo
-import requests
-import json
-import os
+from flask import Flask, jsonify, request
+from flask_cors import CORS
+import os, json, base64, requests
+
+import firebase_admin
+from firebase_admin import credentials, firestore
 
 app = Flask(__name__)
-app.config["MONGO_URI"] = os.getenv("MONGO_URL", "mongodb+srv://admin:surf20255@cluster0.nnkjrl1.mongodb.net/db_praias?retryWrites=true&w=majority&appName=Cluster0")
-mongo = PyMongo(app, uri=app.config["MONGO_URI"])
-db = mongo.cx.get_database("test")
+CORS(app)
 
-TIMEZONE = "America/Sao_Paulo"
+# >>> MANTER A CHAVE QUE JÁ EXISTE NO PROJETO <<<
+# Ex.: GOOGLE_API_KEY = "...."
 GOOGLE_API_KEY = "AIzaSyByiDrtIP05T3fIhFWejFgFvhWmjVk5Ju4"
+
+BEACHES_COLLECTION = os.getenv("BEACHES_COLLECTION", "beaches")
+TIMEZONE = os.getenv("TIMEZONE", "America/Sao_Paulo")
+FIREBASE_PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID")
+
+# ---- Firebase init (3 modos: ADC / JSON / B64) ----
+if not firebase_admin._apps:
+    cred_json = os.getenv("FIREBASE_CREDENTIALS_JSON")
+    cred_b64  = os.getenv("FIREBASE_CREDENTIALS_B64")
+    if cred_json:
+        cred = credentials.Certificate(json.loads(cred_json))
+        firebase_admin.initialize_app(cred, {"projectId": FIREBASE_PROJECT_ID} if FIREBASE_PROJECT_ID else {})
+    elif cred_b64:
+        data = json.loads(base64.b64decode(cred_b64).decode("utf-8"))
+        cred = credentials.Certificate(data)
+        firebase_admin.initialize_app(cred, {"projectId": FIREBASE_PROJECT_ID} if FIREBASE_PROJECT_ID else {})
+    else:
+        # Cloud Run: usa a service account atribuída no deploy
+        firebase_admin.initialize_app()
+
+db = firestore.client()
+
+# ---- Helpers ----
+def _doc_to_beach(doc):
+    d = doc.to_dict() if hasattr(doc, "to_dict") else (doc or {})
+    lat, lon = d.get("latitude"), d.get("longitude")
+    return {
+        "name": d.get("name"),
+        "neighborhood": d.get("neighborhood"),
+        "city": d.get("city"),
+        "state": d.get("state"),
+        "latitude": lat,
+        "longitude": lon,
+        "google_maps": f"https://maps.google.com/?q={lat},{lon}" if lat is not None and lon is not None else None,
+    }
 
 
 def get_forecast_data(lat, lon):
-    url = (
-        "https://marine-api.open-meteo.com/v1/marine"
-        f"?latitude={lat}&longitude={lon}"
-        "&hourly=wave_height,wave_direction,wave_period,sea_surface_temperature"
-        f"&timezone={TIMEZONE}"
-        "&forecast_days=1"
-    )
-    weather_url = (
-        "https://api.open-meteo.com/v1/forecast"
-        f"?latitude={lat}&longitude={lon}"
-        "&hourly=temperature_2m,wind_speed_10m,wind_direction_10m"
-        f"&timezone={TIMEZONE}"
-        "&forecast_days=1"
-    )
+    """Open-Meteo Marine + Weather (1 dia)."""
     try:
-        marine_res = requests.get(url).json()
-        weather_res = requests.get(weather_url).json()
-
-        forecast = []
-        for i in range(len(marine_res["hourly"]["time"])):
-            forecast.append({
-                "time": marine_res["hourly"]["time"][i],
-                "wave_height_m": marine_res["hourly"].get("wave_height", [None])[i],
-                "wave_period_s": marine_res["hourly"].get("wave_period", [None])[i],
-                "sea_surface_temperature_c": marine_res["hourly"].get("sea_surface_temperature", [None])[i],
-                "air_temperature_c": weather_res["hourly"].get("temperature_2m", [None])[i],
-                "wind_speed_kmh": weather_res["hourly"].get("wind_speed_10m", [None])[i],
-                "wind_direction_deg": weather_res["hourly"].get("wind_direction_10m", [None])[i],
-                "wave_direction_deg": marine_res["hourly"].get("wave_direction", [None])[i],
-            })
-        return forecast
-    except Exception as e:
-        print(f"[FORECAST ERROR] {e}")
+        marine = requests.get(
+            "https://marine-api.open-meteo.com/v1/marine",
+            params=dict(
+                latitude=lat, longitude=lon, timezone=TIMEZONE, forecast_days=1,
+                hourly="wave_height,wave_direction,wave_period,sea_surface_temperature",
+            ),
+            timeout=20
+        ).json()
+        weather = requests.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params=dict(
+                latitude=lat, longitude=lon, timezone=TIMEZONE, forecast_days=1,
+                hourly="temperature_2m,wind_speed_10m,wind_direction_10m",
+            ),
+            timeout=20
+        ).json()
+        times = marine.get("hourly", {}).get("time", []) or []
+        out = []
+        for i in range(len(times)):
+            out.append(dict(
+                time=times[i],
+                wave_height_m=(marine["hourly"].get("wave_height") or [None])[i],
+                wave_period_s=(marine["hourly"].get("wave_period") or [None])[i],
+                sea_surface_temperature_c=(marine["hourly"].get("sea_surface_temperature") or [None])[i],
+                air_temperature_c=(weather.get("hourly", {}).get("temperature_2m") or [None])[i],
+                wind_speed_kmh=(weather.get("hourly", {}).get("wind_speed_10m") or [None])[i],
+                wind_direction_deg=(weather.get("hourly", {}).get("wind_direction_10m") or [None])[i],
+                wave_direction_deg=(marine["hourly"].get("wave_direction") or [None])[i],
+            ))
+        return out
+    except Exception:
         return []
 
 
-def get_google_weather_data(lat, lon):
-    try:
-        url = (
-            f"https://weather.googleapis.com/v1/currentConditions:lookup"
-            f"?key={GOOGLE_API_KEY}&location.latitude={lat}&location.longitude={lon}"
-        )
-        headers = {"Content-Type": "application/json"}
-        response = requests.get(url, headers=headers, timeout=20)
-        response.raise_for_status()
-        data = response.json()
+# ---- Rotas ----
+@app.get("/healthz")
+def healthz():
+    return {"ok": True}
 
-        current = data if isinstance(data, dict) else data[0] if isinstance(data, list) and data else {}
 
-        condition = current.get("weatherCondition", {})
-        description = condition.get("description", {})
-        condition_type = condition.get("type", "clear").upper()
-
-        return {
-            "condition_text": description.get("text"),
-            "icon_url": f"https://maps.gstatic.com/weather/v1/{condition_type.lower()}",
-            "temperature_c": current.get("temperature", {}).get("degrees"),
-            "apparent_temperature_c": current.get("feelsLikeTemperature", {}).get("degrees"),
-            "dew_point_c": current.get("dewPoint", {}).get("degrees"),
-            "heat_index_c": current.get("heatIndex", {}).get("degrees"),
-            "wind_chill_c": current.get("windChill", {}).get("degrees"),
-            "humidity_percent": current.get("relativeHumidity"),
-            "uv_index": current.get("uvIndex"),
-            "pressure_mbar": current.get("airPressure", {}).get("meanSeaLevelMillibars"),
-            "wind_direction": current.get("wind", {}).get("direction", {}).get("degrees"),
-            "wind_cardinal": current.get("wind", {}).get("direction", {}).get("cardinal"),
-            "wind_speed_kmh": current.get("wind", {}).get("speed", {}).get("value"),
-            "wind_gust_kmh": current.get("wind", {}).get("gust", {}).get("value"),
-            "visibility_km": current.get("visibility", {}).get("distance"),
-            "cloud_cover": current.get("cloudCover"),
-            "thunder_probability": current.get("thunderstormProbability"),
-            "precipitation_mm": current.get("precipitation", {}).get("qpf", {}).get("quantity"),
-            "rain_probability": current.get("precipitation", {}).get("probability", {}).get("percent"),
-            "condition": condition_type
-        }
-    except Exception as e:
-        print(f"[GOOGLE WEATHER ERROR] {lat},{lon} - {e}")
-        return {}
-
-@app.route("/beaches", methods=["GET"])
+@app.get("/beaches")
 def list_beaches():
-    result = []
-    for beach in db.beaches.find():
-        lat = beach["latitude"]
-        lon = beach["longitude"]
-        result.append({
-            "name": beach["name"],
-            "neighborhood": beach.get("neighborhood", ""),
-            "city": beach.get("city", ""),
-            "state": beach.get("state", ""),
-            "latitude": lat,
-            "longitude": lon,
-            "google_maps": f"https://maps.google.com/?q={lat},{lon}",
-            "forecast": get_forecast_data(lat, lon),
-            "google_weather": get_google_weather_data(lat, lon)
-        })
-    return jsonify(result)
+    docs = db.collection(BEACHES_COLLECTION).stream()
+    items = []
+    for doc in docs:
+        base = _doc_to_beach(doc)
+        lat, lon = base["latitude"], base["longitude"]
+        if lat is not None and lon is not None:
+            base["forecast"] = get_forecast_data(lat, lon)
+        items.append(base)
+    return jsonify(items)
 
-@app.route("/beaches/<state>", methods=["GET"])
+
+@app.get("/beaches/<state>")
 def list_by_state(state):
-    result = []
-    for beach in db.beaches.find({"state": state.upper()}):
-        lat = beach["latitude"]
-        lon = beach["longitude"]
-        result.append({
-            "name": beach["name"],
-            "neighborhood": beach.get("neighborhood", ""),
-            "city": beach.get("city", ""),
-            "state": beach.get("state", ""),
-            "latitude": lat,
-            "longitude": lon,
-            "google_maps": f"https://maps.google.com/?q={lat},{lon}",
-            "forecast": get_forecast_data(lat, lon),
-            "google_weather": get_google_weather_data(lat, lon)
-        })
-    return jsonify(result)
+    docs = db.collection(BEACHES_COLLECTION).where("state", "==", state.upper()).stream()
+    items = []
+    for doc in docs:
+        base = _doc_to_beach(doc)
+        lat, lon = base["latitude"], base["longitude"]
+        if lat is not None and lon is not None:
+            base["forecast"] = get_forecast_data(lat, lon)
+        items.append(base)
+    return jsonify(items)
 
-@app.route("/beaches/<state>/<name>", methods=["GET"])
-def find_by_state_and_name(state, name):
-    beach = db.beaches.find_one({"state": state.upper(), "name": name})
-    if not beach:
-        return jsonify({"error": "Beach not found."}), 404
 
-    lat = beach["latitude"]
-    lon = beach["longitude"]
-    return jsonify({
-        "name": beach["name"],
-        "neighborhood": beach.get("neighborhood", ""),
-        "city": beach.get("city", ""),
-        "state": beach.get("state", ""),
-        "latitude": lat,
-        "longitude": lon,
-        "google_maps": f"https://maps.google.com/?q={lat},{lon}",
-        "forecast": get_forecast_data(lat, lon),
-        "google_weather": get_google_weather_data(lat, lon)
-    })
+@app.get("/beaches/<state>/<name>")
+def beach_by_state_and_name(state, name):
+    docs = list(
+        db.collection(BEACHES_COLLECTION)
+          .where("state", "==", state.upper())
+          .where("name", "==", name)
+          .stream()
+    )
+    if not docs:
+        return jsonify({"error": "Beach not found"}), 404
+    base = _doc_to_beach(docs[0])
+    lat, lon = base["latitude"], base["longitude"]
+    if lat is not None and lon is not None:
+        base["forecast"] = get_forecast_data(lat, lon)
+    return jsonify(base)
 
-@app.route("/beach/<name>/forecast", methods=["GET"])
-def forecast_by_name(name):
-    beach = db.beaches.find_one({"name": name})
-    if not beach:
-        return jsonify({"error": "Beach not found."}), 404
-
-    lat = beach["latitude"]
-    lon = beach["longitude"]
-    return jsonify({
-        "forecast": get_forecast_data(lat, lon),
-        "google_weather": get_google_weather_data(lat, lon)
-    })
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(host="0.0.0.0", port=int(os.getenv("PORT", 8080)))
+
