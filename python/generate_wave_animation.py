@@ -1,14 +1,23 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+import os
 import numpy as np
+import random
 from PIL import Image
+import matplotlib
+matplotlib.use("Agg")  # garante que rode em ambiente sem interface gráfica
 import matplotlib.pyplot as plt
 from matplotlib import animation
-import random
-import os
 
 # =====================
 # Parameters (tweakable)
 # =====================
-IMAGE_PATH = os.path.join('python', 'images', 'bk_beach_search.png')  # background image
+
+# Caminho da imagem relativo ao diretório do script
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+IMAGE_PATH = os.path.join(SCRIPT_DIR, 'images', 'bk_beach_search.png')
+
 N_ARROWS = 250  # number of arrows
 FPS = 25
 DURATION = 6  # seconds
@@ -19,8 +28,8 @@ ROTATION_SPEED = np.deg2rad(2) / FPS  # global rotation per frame (radians)
 ANGLE_NOISE = np.deg2rad(5)  # random perturbation per frame (radians)
 
 # Output files
-GIF_OUT = 'ondas.gif'
-MP4_OUT = 'ondas.mp4'
+GIF_OUT = os.path.join(SCRIPT_DIR, 'ondas.gif')
+MP4_OUT = os.path.join(SCRIPT_DIR, 'ondas.mp4')
 
 
 def load_image(path):
@@ -30,16 +39,11 @@ def load_image(path):
 
 
 def ocean_mask(img):
-    """Return boolean mask where pixels are considered ocean.
-
-    Criteria: blue channel dominant over red and green by BLUE_DOMINANCE
-    and greater than BLUE_THRESHOLD.
-    """
+    """Return boolean mask where pixels are considered ocean."""
     r = img[..., 0].astype(np.int16)
     g = img[..., 1].astype(np.int16)
     b = img[..., 2].astype(np.int16)
-    mask = (b > BLUE_THRESHOLD) & (b > g + BLUE_DOMINANCE) & (b > r + BLUE_DOMINANCE)
-    return mask
+    return (b > BLUE_THRESHOLD) & (b > g + BLUE_DOMINANCE) & (b > r + BLUE_DOMINANCE)
 
 
 def init_arrows(mask, n):
@@ -69,7 +73,7 @@ def animate():
     fig, ax = plt.subplots(figsize=(width / 100, height / 100), dpi=100)
     ax.imshow(img)
     ax.set_xlim(0, width)
-    ax.set_ylim(height, 0)  # invert y-axis to match image coordinates
+    ax.set_ylim(height, 0)  # invert y-axis
     ax.axis('off')
 
     u = np.cos(theta)
@@ -80,50 +84,37 @@ def animate():
 
     def update(frame):
         nonlocal x, y, theta
-        # Update angles
         theta += ROTATION_SPEED + np.random.normal(0, ANGLE_NOISE, size=N_ARROWS)
-
-        # Move positions
         x += STEP_SIZE * np.cos(theta)
         y += STEP_SIZE * np.sin(theta)
 
-        # Reposition if out of ocean or bounds
+        # reposition if out of ocean
         xi = np.clip(x.astype(int), 0, width - 1)
         yi = np.clip(y.astype(int), 0, height - 1)
         out = ~mask[yi, xi]
-        n_out = np.count_nonzero(out)
-        if n_out > 0:
+        if np.any(out):
             ocean_coords = np.argwhere(mask)
-            new_pos = ocean_coords[np.random.choice(len(ocean_coords), size=n_out, replace=False)]
+            new_pos = ocean_coords[np.random.choice(len(ocean_coords), size=out.sum(), replace=False)]
             y[out], x[out] = new_pos[:, 0], new_pos[:, 1]
-            theta[out] = np.random.uniform(0, 2 * np.pi, size=n_out)
+            theta[out] = np.random.uniform(0, 2 * np.pi, size=out.sum())
 
         quiv.set_offsets(np.c_[x, y])
         quiv.set_UVC(np.cos(theta), np.sin(theta))
         return quiv,
 
-    ani = animation.FuncAnimation(fig, update, frames=frames, interval=1000/FPS, blit=True)
+    ani = animation.FuncAnimation(fig, update, frames=frames, interval=1000 / FPS, blit=True)
 
-    # Save GIF
     gif_writer = animation.PillowWriter(fps=FPS)
     ani.save(GIF_OUT, writer=gif_writer)
 
-    # Attempt to save MP4
     try:
         mp4_writer = animation.FFMpegWriter(fps=FPS)
         ani.save(MP4_OUT, writer=mp4_writer)
-        mp4_path = os.path.abspath(MP4_OUT)
+        print(f"MP4 salvo em: {os.path.abspath(MP4_OUT)}")
     except Exception:
-        mp4_path = None
-
-    plt.close(fig)
-
-    # Print output paths
-    print(f"GIF salvo em: {os.path.abspath(GIF_OUT)}")
-    if mp4_path:
-        print(f"MP4 salvo em: {mp4_path}")
-    else:
         print("FFmpeg não disponível. MP4 não gerado.")
+
+    print(f"GIF salvo em: {os.path.abspath(GIF_OUT)}")
 
 
 if __name__ == '__main__':
