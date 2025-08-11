@@ -1,5 +1,5 @@
 from urllib.parse import unquote
-from flask import Flask, jsonify
+from flask import Flask, jsonify, request
 from flask_cors import CORS
 import os, json, base64, requests
 
@@ -187,15 +187,22 @@ def healthz():
 
 
 @app.get("/beaches")
-def list_beaches():
+def list_all_beaches():
     try:
-        docs = db.collection(BEACHES_COLLECTION).stream()
+        want_details = request.args.get("details") in ("1", "true", "True", "yes")
+        limit = int(request.args.get("limit", "200"))  # impede puxar 500+ com detalhes
         items = []
-        for doc in docs:
+        for i, doc in enumerate(db.collection(BEACHES_COLLECTION).stream()):
+            if i >= limit:
+                break
             base = _doc_to_beach(doc)
-            lat, lon = base["latitude"], base["longitude"]
-            base["forecast"] = get_forecast_data(lat, lon) if lat is not None and lon is not None else []
-            base["google_weather"] = get_google_weather_data(lat, lon) if lat is not None and lon is not None else {}
+            lat, lon = base.get("latitude"), base.get("longitude")
+            if want_details and lat is not None and lon is not None:
+                base["forecast"] = get_forecast_data(lat, lon)
+                base["google_weather"] = get_google_weather_data(lat, lon)
+            else:
+                base["forecast"] = []
+                base["google_weather"] = {}
             items.append(base)
         return jsonify(items)
     except Exception as e:
@@ -206,13 +213,20 @@ def list_beaches():
 def list_by_state(state):
     try:
         state = (state or "").upper()
-        docs = db.collection(BEACHES_COLLECTION).where("state", "==", state).stream()
+        want_details = request.args.get("details") in ("1", "true", "True", "yes")
+        limit = int(request.args.get("limit", "200"))
         items = []
-        for doc in docs:
+        for i, doc in enumerate(db.collection(BEACHES_COLLECTION).where("state", "==", state).stream()):
+            if i >= limit:
+                break
             base = _doc_to_beach(doc)
-            lat, lon = base["latitude"], base["longitude"]
-            base["forecast"] = get_forecast_data(lat, lon) if lat is not None and lon is not None else []
-            base["google_weather"] = get_google_weather_data(lat, lon) if lat is not None and lon is not None else {}
+            lat, lon = base.get("latitude"), base.get("longitude")
+            if want_details and lat is not None and lon is not None:
+                base["forecast"] = get_forecast_data(lat, lon)
+                base["google_weather"] = get_google_weather_data(lat, lon)
+            else:
+                base["forecast"] = []
+                base["google_weather"] = {}
             items.append(base)
         return jsonify(items)
     except Exception as e:
