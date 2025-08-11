@@ -1,6 +1,5 @@
-Flask
-gunicorn
+flask
+flask-cors
+firebase-admin
 requests
-flask-pymongo
-pymongo[srv]
-python-dotenv
+gunicorn
