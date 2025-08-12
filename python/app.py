@@ -7,17 +7,20 @@ from urllib3.util.retry import Retry
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
+
 def as_float(v):
     try:
         return float(v)
     except Exception:
         return None
 
+
 def _num(d, *path):
     cur = d or {}
     for k in path:
         cur = (cur or {}).get(k)
     return as_float(cur)
+
 
 def deg_to_cardinal(deg):
     if deg is None:
@@ -30,6 +33,7 @@ def deg_to_cardinal(deg):
     ]
     i = int((deg % 360) / 22.5 + 0.5) % 16
     return dirs[i]
+
 
 import firebase_admin
 from firebase_admin import credentials, firestore
@@ -47,7 +51,7 @@ FIREBASE_PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID")
 
 if not firebase_admin._apps:
     cred_json = os.getenv("FIREBASE_CREDENTIALS_JSON")
-    cred_b64  = os.getenv("FIREBASE_CREDENTIALS_B64")
+    cred_b64 = os.getenv("FIREBASE_CREDENTIALS_B64")
     if cred_json:
         cred = credentials.Certificate(json.loads(cred_json))
         firebase_admin.initialize_app(cred, {"projectId": FIREBASE_PROJECT_ID} if FIREBASE_PROJECT_ID else {})
@@ -68,6 +72,7 @@ session.mount('http://', adapter)
 session.mount('https://', adapter)
 DEFAULT_TIMEOUT = (2, 5)
 
+
 def _doc_to_beach(doc):
     d = doc.to_dict()
     lat = as_float(d.get("latitude"))
@@ -81,6 +86,23 @@ def _doc_to_beach(doc):
         ("google_maps", f"https://maps.google.com/?q={lat},{lon}" if lat is not None and lon is not None else None),
         ("city", d.get("city")),
     ])
+
+
+def _reorder_beach_payload(d: dict) -> OrderedDict:
+    """Garante a ordem: name, neighborhood, state, latitude, longitude,
+    google_maps, city, forecast, google_weather, marine, e depois quaisquer extras."""
+    ordered = OrderedDict()
+    for k in [
+        "name", "neighborhood", "state", "latitude", "longitude",
+        "google_maps", "city", "forecast", "google_weather", "marine"
+    ]:
+        if k in d:
+            ordered[k] = d[k]
+    for k, v in d.items():
+        if k not in ordered:
+            ordered[k] = v
+    return ordered
+
 
 def get_forecast_data(lat, lon):
     base_marine = OrderedDict([
@@ -227,6 +249,7 @@ def get_marine_summary(lat, lon):
         return base
     except Exception:
         return base
+
 
 def get_google_weather_data(lat, lon):
     """Chama Google Weather e sempre devolve um objeto com TODAS as chaves do shape.
@@ -430,17 +453,18 @@ def build_beach_entry(doc):
     lat, lon = base.get("latitude"), base.get("longitude")
     if lat is None or lon is None:
         base["forecast"] = get_forecast_summary(lat, lon)
-        base["marine"] = get_marine_summary(lat, lon)
         base["google_weather"] = OrderedDict(get_google_weather_data(lat, lon))
+        base["marine"] = get_marine_summary(lat, lon)
         return base
     with ThreadPoolExecutor(max_workers=3) as executor:
         f_forecast = executor.submit(get_forecast_summary, lat, lon)
         f_marine = executor.submit(get_marine_summary, lat, lon)
         f_google = executor.submit(get_google_weather_data, lat, lon)
         base["forecast"] = f_forecast.result()
-        base["marine"] = f_marine.result()
         base["google_weather"] = OrderedDict(f_google.result())
+        base["marine"] = f_marine.result()
     return base
+
 
 @app.get("/beaches")
 def list_all_beaches():
@@ -454,6 +478,7 @@ def list_all_beaches():
         return jsonify(items)
     except Exception as e:
         return jsonify({"error": f"/beaches -> {e}"}), 500
+
 
 @app.get("/beaches/<state>")
 def list_by_state(state):
@@ -470,6 +495,7 @@ def list_by_state(state):
         return jsonify(items)
     except Exception as e:
         return jsonify({"error": f"/beaches/{state} -> {e}"}), 500
+
 
 @app.get("/beaches/<state>/<name>")
 def beach_by_state_and_name(state, name):
@@ -488,10 +514,11 @@ def beach_by_state_and_name(state, name):
                 forecast_arr, marine_summary = f_forecast.result()
                 google_data = f_google.result()
             base["forecast"] = forecast_arr
-            base["marine"] = marine_summary
             base["google_weather"] = OrderedDict(google_data)
+            base["marine"] = marine_summary
         else:
             base["forecast"] = []
+            base["google_weather"] = OrderedDict(get_google_weather_data(lat, lon))
             base["marine"] = OrderedDict([
                 ("wave_height_m", None),
                 ("wave_direction_deg", None),
@@ -499,10 +526,10 @@ def beach_by_state_and_name(state, name):
                 ("swell_period_s", None),
                 ("sea_surface_temperature_c", None),
             ])
-            base["google_weather"] = OrderedDict(get_google_weather_data(lat, lon))
         return jsonify(base)
     except Exception as e:
         return jsonify({"error": f"/beaches/{state}/{name} -> {e}"}), 500
+
 
 @app.get("/beach/<name>/forecast")
 def forecast_by_name_only(name):
@@ -520,10 +547,11 @@ def forecast_by_name_only(name):
                 forecast_arr, marine_summary = f_forecast.result()
                 google_data = f_google.result()
             base["forecast"] = forecast_arr
-            base["marine"] = marine_summary
             base["google_weather"] = OrderedDict(google_data)
+            base["marine"] = marine_summary
         else:
             base["forecast"] = []
+            base["google_weather"] = OrderedDict(get_google_weather_data(lat, lon))
             base["marine"] = OrderedDict([
                 ("wave_height_m", None),
                 ("wave_direction_deg", None),
@@ -531,10 +559,36 @@ def forecast_by_name_only(name):
                 ("swell_period_s", None),
                 ("sea_surface_temperature_c", None),
             ])
-            base["google_weather"] = OrderedDict(get_google_weather_data(lat, lon))
         return jsonify(base)
     except Exception as e:
         return jsonify({"error": f"/beach/{name}/forecast -> {e}"}), 500
+
+
+@app.after_request
+def _enforce_beach_key_order(resp):
+    """Força a ordem das chaves nas respostas JSON de /beach/... e /beaches/..."""
+    try:
+        ctype = (resp.content_type or "").split(";")[0].strip().lower()
+        if ctype == "application/json" and request.path.startswith(("/beach/", "/beaches/")):
+            raw = resp.get_data(as_text=True)
+            payload = json.loads(raw)
+
+            def _normalize(obj):
+                if isinstance(obj, dict):
+                    return _reorder_beach_payload(obj)
+                return obj
+
+            if isinstance(payload, list):
+                payload = [_normalize(x) for x in payload]
+            else:
+                payload = _normalize(payload)
+
+            resp.set_data(json.dumps(payload, ensure_ascii=False))
+    except Exception:
+        # Nunca quebra a resposta caso algo inesperado ocorra
+        pass
+    return resp
+
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.getenv("PORT", 8080)))
