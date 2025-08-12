@@ -2,6 +2,8 @@ from urllib.parse import unquote
 from flask import Flask, jsonify, request
 from flask_cors import CORS
 import os, json, base64, requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 def as_float(v):
     try:
@@ -54,6 +56,14 @@ if not firebase_admin._apps:
 
 db = firestore.client()
 
+# Configuração global de sessão HTTP com retry e pooling
+session = requests.Session()
+retries = Retry(total=3, backoff_factor=0.5, status_forcelist=[500, 502, 503, 504])
+adapter = HTTPAdapter(max_retries=retries)
+session.mount('http://', adapter)
+session.mount('https://', adapter)
+DEFAULT_TIMEOUT = (2, 5)
+
 def _doc_to_beach(doc):
     d = doc.to_dict()
     lat = as_float(d.get("latitude"))
@@ -70,15 +80,15 @@ def _doc_to_beach(doc):
 
 def get_forecast_data(lat, lon):
     try:
-        m = requests.get(
+        m = session.get(
             "https://marine-api.open-meteo.com/v1/marine",
             params=dict(latitude=lat, longitude=lon, timezone=TIMEZONE, forecast_days=1, hourly="wave_height,wave_direction,wave_period,sea_surface_temperature"),
-            timeout=20,
+            timeout=DEFAULT_TIMEOUT,
         ).json()
-        w = requests.get(
+        w = session.get(
             "https://api.open-meteo.com/v1/forecast",
             params=dict(latitude=lat, longitude=lon, timezone=TIMEZONE, forecast_days=1, hourly="temperature_2m,wind_speed_10m,wind_direction_10m"),
-            timeout=20,
+            timeout=DEFAULT_TIMEOUT,
         ).json()
         times = (m.get("hourly", {}) or {}).get("time") or []
         hm = m.get("hourly", {}) or {}
@@ -99,6 +109,78 @@ def get_forecast_data(lat, lon):
     except Exception:
         return []
 
+
+def get_forecast_summary(lat, lon):
+    base = {
+        "air_temperature_c": None,
+        "wind_speed_kmh": None,
+        "wind_direction_deg": None,
+        "humidity_percent": None,
+        "surface_pressure": None,
+    }
+    if lat is None or lon is None:
+        return base
+    try:
+        r = session.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params=dict(
+                latitude=lat,
+                longitude=lon,
+                timezone=TIMEZONE,
+                current="temperature_2m,wind_speed_10m,wind_direction_10m,relative_humidity_2m,surface_pressure",
+            ),
+            timeout=DEFAULT_TIMEOUT,
+        )
+        current = (r.json().get("current") or {})
+        base.update(
+            {
+                "air_temperature_c": as_float(current.get("temperature_2m")),
+                "wind_speed_kmh": as_float(current.get("wind_speed_10m")),
+                "wind_direction_deg": as_float(current.get("wind_direction_10m")),
+                "humidity_percent": as_float(current.get("relative_humidity_2m")),
+                "surface_pressure": as_float(current.get("surface_pressure")),
+            }
+        )
+        return base
+    except Exception:
+        return base
+
+
+def get_marine_summary(lat, lon):
+    base = {
+        "wave_height_m": None,
+        "wave_direction_deg": None,
+        "wave_period_s": None,
+        "swell_period_s": None,
+        "sea_surface_temperature_c": None,
+    }
+    if lat is None or lon is None:
+        return base
+    try:
+        r = session.get(
+            "https://marine-api.open-meteo.com/v1/marine",
+            params=dict(
+                latitude=lat,
+                longitude=lon,
+                timezone=TIMEZONE,
+                hourly="wave_height,wave_direction,wave_period,swell_wave_period,sea_surface_temperature",
+            ),
+            timeout=DEFAULT_TIMEOUT,
+        )
+        hourly = (r.json().get("hourly") or {})
+        base.update(
+            {
+                "wave_height_m": as_float((hourly.get("wave_height") or [None])[0]),
+                "wave_direction_deg": as_float((hourly.get("wave_direction") or [None])[0]),
+                "wave_period_s": as_float((hourly.get("wave_period") or [None])[0]),
+                "swell_period_s": as_float((hourly.get("swell_wave_period") or [None])[0]),
+                "sea_surface_temperature_c": as_float((hourly.get("sea_surface_temperature") or [None])[0]),
+            }
+        )
+        return base
+    except Exception:
+        return base
+
 def get_google_weather_data(lat, lon):
     """Chama Google Weather e sempre devolve um objeto com TODAS as chaves do shape.
     Envia a API key via header e query, faz parsing tolerante e, em falha, retorna
@@ -113,12 +195,12 @@ def get_google_weather_data(lat, lon):
         "dew_point_c": None,
         "heat_index_c": None,
         "wind_chill_c": None,
-        "humidity_percent": None,
+        "humidity_percent_gw": None,
         "uv_index": None,
         "pressure_mbar": None,
         "wind_direction": None,
         "wind_cardinal": None,
-        "wind_speed_kmh": None,
+        "wind_speed_kmh_gw": None,
         "wind_gust_kmh": None,
         "visibility_km": None,
         "cloud_cover": None,
@@ -129,6 +211,8 @@ def get_google_weather_data(lat, lon):
     }
 
     if not GOOGLE_API_KEY:
+        return base
+    if lat is None or lon is None:
         return base
 
     def _path_any(d, paths):
@@ -156,7 +240,7 @@ def get_google_weather_data(lat, lon):
             "location.longitude": float(lon),
             "key": GOOGLE_API_KEY,
         }
-        r = requests.get(url, headers=headers, params=params, timeout=15)
+        r = session.get(url, headers=headers, params=params, timeout=DEFAULT_TIMEOUT)
         if r.status_code >= 400:
             print(f"[GW] HTTP {r.status_code} ctype={r.headers.get('content-type')} body={r.text[:200]}")
             return base
@@ -209,12 +293,12 @@ def get_google_weather_data(lat, lon):
             "dew_point_c": dew,
             "heat_index_c": heat,
             "wind_chill_c": chill,
-            "humidity_percent": humidity,
+            "humidity_percent_gw": humidity,
             "uv_index": uv,
             "pressure_mbar": pressure,
             "wind_direction": wind_deg,
             "wind_cardinal": deg_to_cardinal(wind_deg) if wind_deg is not None else None,
-            "wind_speed_kmh": wind_speed,
+            "wind_speed_kmh_gw": wind_speed,
             "wind_gust_kmh": wind_gust,
             "visibility_km": vis,
             "cloud_cover": clouds,
@@ -231,7 +315,6 @@ def get_google_weather_data(lat, lon):
 @app.get("/beaches")
 def list_all_beaches():
     try:
-        want_details = request.args.get("details") in ("1", "true", "True", "yes")
         limit = int(request.args.get("limit", "200"))
         items = []
         for i, doc in enumerate(db.collection(BEACHES_COLLECTION).stream()):
@@ -239,12 +322,9 @@ def list_all_beaches():
                 break
             base = _doc_to_beach(doc)
             lat, lon = base.get("latitude"), base.get("longitude")
-            if want_details and lat is not None and lon is not None:
-                base["forecast"] = get_forecast_data(lat, lon)
-                base["google_weather"] = get_google_weather_data(lat, lon)
-            else:
-                base["forecast"] = []
-                base["google_weather"] = {}
+            base["forecast"] = get_forecast_summary(lat, lon)
+            base["marine"] = get_marine_summary(lat, lon)
+            base["google_weather"] = get_google_weather_data(lat, lon)
             items.append(base)
         return jsonify(items)
     except Exception as e:
@@ -254,7 +334,6 @@ def list_all_beaches():
 def list_by_state(state):
     try:
         state = (state or "").upper()
-        want_details = request.args.get("details") in ("1", "true", "True", "yes")
         limit = int(request.args.get("limit", "200"))
         items = []
         for i, doc in enumerate(db.collection(BEACHES_COLLECTION).where("state", "==", state).stream()):
@@ -262,12 +341,9 @@ def list_by_state(state):
                 break
             base = _doc_to_beach(doc)
             lat, lon = base.get("latitude"), base.get("longitude")
-            if want_details and lat is not None and lon is not None:
-                base["forecast"] = get_forecast_data(lat, lon)
-                base["google_weather"] = get_google_weather_data(lat, lon)
-            else:
-                base["forecast"] = []
-                base["google_weather"] = {}
+            base["forecast"] = get_forecast_summary(lat, lon)
+            base["marine"] = get_marine_summary(lat, lon)
+            base["google_weather"] = get_google_weather_data(lat, lon)
             items.append(base)
         return jsonify(items)
     except Exception as e:
