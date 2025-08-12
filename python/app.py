@@ -4,6 +4,8 @@ from flask_cors import CORS
 import os, json, base64, requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 
 def as_float(v):
     try:
@@ -59,7 +61,7 @@ db = firestore.client()
 # Configuração global de sessão HTTP com retry e pooling
 session = requests.Session()
 retries = Retry(total=3, backoff_factor=0.5, status_forcelist=[500, 502, 503, 504])
-adapter = HTTPAdapter(max_retries=retries)
+adapter = HTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=retries)
 session.mount('http://', adapter)
 session.mount('https://', adapter)
 DEFAULT_TIMEOUT = (2, 5)
@@ -68,56 +70,102 @@ def _doc_to_beach(doc):
     d = doc.to_dict()
     lat = as_float(d.get("latitude"))
     lon = as_float(d.get("longitude"))
-    return {
-        "name": d.get("name"),
-        "neighborhood": d.get("neighborhood"),
-        "city": d.get("city"),
-        "state": (d.get("state") or "").upper(),
-        "latitude": lat,
-        "longitude": lon,
-        "google_maps": f"https://maps.google.com/?q={lat},{lon}" if lat is not None and lon is not None else None,
-    }
+    return OrderedDict([
+        ("name", d.get("name")),
+        ("neighborhood", d.get("neighborhood")),
+        ("city", d.get("city")),
+        ("state", (d.get("state") or "").upper()),
+        ("latitude", lat),
+        ("longitude", lon),
+        (
+            "google_maps",
+            f"https://maps.google.com/?q={lat},{lon}" if lat is not None and lon is not None else None,
+        ),
+    ])
 
 def get_forecast_data(lat, lon):
+    base_marine = OrderedDict([
+        ("wave_height_m", None),
+        ("wave_direction_deg", None),
+        ("wave_period_s", None),
+        ("swell_period_s", None),
+        ("sea_surface_temperature_c", None),
+    ])
+    if lat is None or lon is None:
+        return [], base_marine
     try:
-        m = session.get(
-            "https://marine-api.open-meteo.com/v1/marine",
-            params=dict(latitude=lat, longitude=lon, timezone=TIMEZONE, forecast_days=1, hourly="wave_height,wave_direction,wave_period,sea_surface_temperature"),
-            timeout=DEFAULT_TIMEOUT,
-        ).json()
-        w = session.get(
-            "https://api.open-meteo.com/v1/forecast",
-            params=dict(latitude=lat, longitude=lon, timezone=TIMEZONE, forecast_days=1, hourly="temperature_2m,wind_speed_10m,wind_direction_10m"),
-            timeout=DEFAULT_TIMEOUT,
-        ).json()
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            future_m = executor.submit(
+                session.get,
+                "https://marine-api.open-meteo.com/v1/marine",
+                params=dict(
+                    latitude=lat,
+                    longitude=lon,
+                    timezone=TIMEZONE,
+                    forecast_days=1,
+                    hourly="wave_height,wave_direction,wave_period,swell_wave_period,sea_surface_temperature",
+                ),
+                timeout=DEFAULT_TIMEOUT,
+            )
+            future_w = executor.submit(
+                session.get,
+                "https://api.open-meteo.com/v1/forecast",
+                params=dict(
+                    latitude=lat,
+                    longitude=lon,
+                    timezone=TIMEZONE,
+                    forecast_days=1,
+                    hourly="temperature_2m,wind_speed_10m,wind_direction_10m",
+                ),
+                timeout=DEFAULT_TIMEOUT,
+            )
+            m = future_m.result().json()
+            w = future_w.result().json()
+
         times = (m.get("hourly", {}) or {}).get("time") or []
         hm = m.get("hourly", {}) or {}
         hw = w.get("hourly", {}) or {}
         out = []
         for i in range(len(times)):
-            out.append({
-                "time": times[i],
-                "wave_height_m": as_float((hm.get("wave_height") or [None])[i]),
-                "wave_period_s": as_float((hm.get("wave_period") or [None])[i]),
-                "wave_direction_deg": as_float((hm.get("wave_direction") or [None])[i]),
-                "sea_surface_temperature_c": as_float((hm.get("sea_surface_temperature") or [None])[i]),
-                "air_temperature_c": as_float((hw.get("temperature_2m") or [None])[i]),
-                "wind_speed_kmh": as_float((hw.get("wind_speed_10m") or [None])[i]),
-                "wind_direction_deg": as_float((hw.get("wind_direction_10m") or [None])[i]),
-            })
-        return out
+            out.append(
+                OrderedDict([
+                    ("time", times[i]),
+                    ("wave_height_m", as_float((hm.get("wave_height") or [None])[i])),
+                    ("wave_period_s", as_float((hm.get("wave_period") or [None])[i])),
+                    ("wave_direction_deg", as_float((hm.get("wave_direction") or [None])[i])),
+                    (
+                        "sea_surface_temperature_c",
+                        as_float((hm.get("sea_surface_temperature") or [None])[i]),
+                    ),
+                    ("air_temperature_c", as_float((hw.get("temperature_2m") or [None])[i])),
+                    ("wind_speed_kmh", as_float((hw.get("wind_speed_10m") or [None])[i])),
+                    ("wind_direction_deg", as_float((hw.get("wind_direction_10m") or [None])[i])),
+                ])
+            )
+
+        marine_summary = OrderedDict([
+            ("wave_height_m", as_float((hm.get("wave_height") or [None])[0])),
+            ("wave_direction_deg", as_float((hm.get("wave_direction") or [None])[0])),
+            ("wave_period_s", as_float((hm.get("wave_period") or [None])[0])),
+            ("swell_period_s", as_float((hm.get("swell_wave_period") or [None])[0])),
+            (
+                "sea_surface_temperature_c",
+                as_float((hm.get("sea_surface_temperature") or [None])[0]),
+            ),
+        ])
+        return out, marine_summary
     except Exception:
-        return []
+        return [], base_marine
 
 
 def get_forecast_summary(lat, lon):
-    base = {
-        "air_temperature_c": None,
-        "wind_speed_kmh": None,
-        "wind_direction_deg": None,
-        "humidity_percent": None,
-        "surface_pressure": None,
-    }
+    base = OrderedDict([
+        ("air_temperature_c", None),
+        ("wind_speed_kmh", None),
+        ("wind_direction_deg", None),
+        ("humidity_percent", None),
+        ("surface_pressure", None),
+    ])
     if lat is None or lon is None:
         return base
     try:
@@ -147,13 +195,13 @@ def get_forecast_summary(lat, lon):
 
 
 def get_marine_summary(lat, lon):
-    base = {
-        "wave_height_m": None,
-        "wave_direction_deg": None,
-        "wave_period_s": None,
-        "swell_period_s": None,
-        "sea_surface_temperature_c": None,
-    }
+    base = OrderedDict([
+        ("wave_height_m", None),
+        ("wave_direction_deg", None),
+        ("wave_period_s", None),
+        ("swell_period_s", None),
+        ("sea_surface_temperature_c", None),
+    ])
     if lat is None or lon is None:
         return base
     try:
@@ -377,6 +425,24 @@ def get_google_weather_data(lat, lon):
         print(f"[GW] Exception: {e}")
         return base
 
+
+def build_beach_entry(doc):
+    base = _doc_to_beach(doc)
+    lat, lon = base.get("latitude"), base.get("longitude")
+    if lat is None or lon is None:
+        base["forecast"] = get_forecast_summary(lat, lon)
+        base["marine"] = get_marine_summary(lat, lon)
+        base["google_weather"] = OrderedDict(get_google_weather_data(lat, lon))
+        return base
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        f_forecast = executor.submit(get_forecast_summary, lat, lon)
+        f_marine = executor.submit(get_marine_summary, lat, lon)
+        f_google = executor.submit(get_google_weather_data, lat, lon)
+        base["forecast"] = f_forecast.result()
+        base["marine"] = f_marine.result()
+        base["google_weather"] = OrderedDict(f_google.result())
+    return base
+
 @app.get("/beaches")
 def list_all_beaches():
     try:
@@ -385,12 +451,7 @@ def list_all_beaches():
         for i, doc in enumerate(db.collection(BEACHES_COLLECTION).stream()):
             if i >= limit:
                 break
-            base = _doc_to_beach(doc)
-            lat, lon = base.get("latitude"), base.get("longitude")
-            base["forecast"] = get_forecast_summary(lat, lon)
-            base["marine"] = get_marine_summary(lat, lon)
-            base["google_weather"] = get_google_weather_data(lat, lon)
-            items.append(base)
+            items.append(build_beach_entry(doc))
         return jsonify(items)
     except Exception as e:
         return jsonify({"error": f"/beaches -> {e}"}), 500
@@ -401,15 +462,12 @@ def list_by_state(state):
         state = (state or "").upper()
         limit = int(request.args.get("limit", "200"))
         items = []
-        for i, doc in enumerate(db.collection(BEACHES_COLLECTION).where("state", "==", state).stream()):
+        for i, doc in enumerate(
+            db.collection(BEACHES_COLLECTION).where("state", "==", state).stream()
+        ):
             if i >= limit:
                 break
-            base = _doc_to_beach(doc)
-            lat, lon = base.get("latitude"), base.get("longitude")
-            base["forecast"] = get_forecast_summary(lat, lon)
-            base["marine"] = get_marine_summary(lat, lon)
-            base["google_weather"] = get_google_weather_data(lat, lon)
-            items.append(base)
+            items.append(build_beach_entry(doc))
         return jsonify(items)
     except Exception as e:
         return jsonify({"error": f"/beaches/{state} -> {e}"}), 500
@@ -424,24 +482,25 @@ def beach_by_state_and_name(state, name):
             return jsonify({"error": "Beach not found"}), 404
         base = _doc_to_beach(docs[0])
         lat, lon = base["latitude"], base["longitude"]
-        base["forecast"] = (
-            [
-                {
-                    "time": f.get("time"),
-                    "wave_height_m": f.get("wave_height_m"),
-                    "wave_period_s": f.get("wave_period_s"),
-                    "wave_direction_deg": f.get("wave_direction_deg"),
-                    "sea_surface_temperature_c": f.get("sea_surface_temperature_c"),
-                    "air_temperature_c": f.get("air_temperature_c"),
-                    "wind_speed_kmh": f.get("wind_speed_kmh"),
-                    "wind_direction_deg": f.get("wind_direction_deg"),
-                }
-                for f in (get_forecast_data(lat, lon) or [])
-            ]
-            if lat is not None and lon is not None
-            else []
-        )
-        base["google_weather"] = get_google_weather_data(lat, lon) if lat is not None and lon is not None else {}
+        if lat is not None and lon is not None:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                f_forecast = executor.submit(get_forecast_data, lat, lon)
+                f_google = executor.submit(get_google_weather_data, lat, lon)
+                forecast_arr, marine_summary = f_forecast.result()
+                google_data = f_google.result()
+            base["forecast"] = forecast_arr
+            base["marine"] = marine_summary
+            base["google_weather"] = OrderedDict(google_data)
+        else:
+            base["forecast"] = []
+            base["marine"] = OrderedDict([
+                ("wave_height_m", None),
+                ("wave_direction_deg", None),
+                ("wave_period_s", None),
+                ("swell_period_s", None),
+                ("sea_surface_temperature_c", None),
+            ])
+            base["google_weather"] = OrderedDict(get_google_weather_data(lat, lon))
         return jsonify(base)
     except Exception as e:
         return jsonify({"error": f"/beaches/{state}/{name} -> {e}"}), 500
@@ -455,24 +514,25 @@ def forecast_by_name_only(name):
             return jsonify({"error": "Beach not found"}), 404
         base = _doc_to_beach(docs[0])
         lat, lon = base["latitude"], base["longitude"]
-        base["forecast"] = (
-            [
-                {
-                    "time": f.get("time"),
-                    "wave_height_m": f.get("wave_height_m"),
-                    "wave_period_s": f.get("wave_period_s"),
-                    "wave_direction_deg": f.get("wave_direction_deg"),
-                    "sea_surface_temperature_c": f.get("sea_surface_temperature_c"),
-                    "air_temperature_c": f.get("air_temperature_c"),
-                    "wind_speed_kmh": f.get("wind_speed_kmh"),
-                    "wind_direction_deg": f.get("wind_direction_deg"),
-                }
-                for f in (get_forecast_data(lat, lon) or [])
-            ]
-            if lat is not None and lon is not None
-            else []
-        )
-        base["google_weather"] = get_google_weather_data(lat, lon) if lat is not None and lon is not None else {}
+        if lat is not None and lon is not None:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                f_forecast = executor.submit(get_forecast_data, lat, lon)
+                f_google = executor.submit(get_google_weather_data, lat, lon)
+                forecast_arr, marine_summary = f_forecast.result()
+                google_data = f_google.result()
+            base["forecast"] = forecast_arr
+            base["marine"] = marine_summary
+            base["google_weather"] = OrderedDict(google_data)
+        else:
+            base["forecast"] = []
+            base["marine"] = OrderedDict([
+                ("wave_height_m", None),
+                ("wave_direction_deg", None),
+                ("wave_period_s", None),
+                ("swell_period_s", None),
+                ("sea_surface_temperature_c", None),
+            ])
+            base["google_weather"] = OrderedDict(get_google_weather_data(lat, lon))
         return jsonify(base)
     except Exception as e:
         return jsonify({"error": f"/beach/{name}/forecast -> {e}"}), 500
