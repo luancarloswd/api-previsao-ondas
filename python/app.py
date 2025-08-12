@@ -250,15 +250,33 @@ def get_google_weather_data(lat, lon):
             print(f"[GW] Non-JSON ctype={r.headers.get('content-type')} body={r.text[:200]}")
             return base
 
-        cc = {}
-        if isinstance(data, dict):
-            v = data.get("currentConditions")
-            if isinstance(v, list) and v:
-                cc = v[0]
-            elif isinstance(v, dict):
-                cc = v
-            else:
-                cc = data
+        # Se não veio 'currentConditions' claro, tenta de novo sem FieldMask (fallback)
+        def _extract_cc(payload):
+            if isinstance(payload, dict):
+                v = payload.get("currentConditions")
+                if isinstance(v, list) and v:
+                    return v[0]
+                if isinstance(v, dict):
+                    return v
+            return payload if isinstance(payload, dict) else {}
+
+        cc = _extract_cc(data)
+
+        if not cc:
+            try:
+                r2 = requests.get(
+                    url,
+                    headers={"Accept": "application/json", "X-Goog-Api-Key": GOOGLE_API_KEY},  # sem FieldMask
+                    params={"location.latitude": float(lat), "location.longitude": float(lon), "key": GOOGLE_API_KEY},
+                    timeout=6,
+                )
+                if r2.status_code < 400:
+                    data2 = r2.json()
+                    cc = _extract_cc(data2)
+                else:
+                    print(f"[GW] fallback HTTP {r2.status_code} ctype={r2.headers.get('content-type')} body={r2.text[:200]}")
+            except Exception as _e:
+                print(f"[GW] fallback exception: {_e}")
 
         if not cc:
             return base
@@ -359,7 +377,23 @@ def beach_by_state_and_name(state, name):
             return jsonify({"error": "Beach not found"}), 404
         base = _doc_to_beach(docs[0])
         lat, lon = base["latitude"], base["longitude"]
-        base["forecast"] = get_forecast_data(lat, lon) if lat is not None and lon is not None else []
+        base["forecast"] = (
+            [
+                {
+                    "time": f.get("time"),
+                    "wave_height_m": f.get("wave_height_m"),
+                    "wave_period_s": f.get("wave_period_s"),
+                    "wave_direction_deg": f.get("wave_direction_deg"),
+                    "sea_surface_temperature_c": f.get("sea_surface_temperature_c"),
+                    "air_temperature_c": f.get("air_temperature_c"),
+                    "wind_speed_kmh": f.get("wind_speed_kmh"),
+                    "wind_direction_deg": f.get("wind_direction_deg"),
+                }
+                for f in (get_forecast_data(lat, lon) or [])
+            ]
+            if lat is not None and lon is not None
+            else []
+        )
         base["google_weather"] = get_google_weather_data(lat, lon) if lat is not None and lon is not None else {}
         return jsonify(base)
     except Exception as e:
@@ -374,7 +408,23 @@ def forecast_by_name_only(name):
             return jsonify({"error": "Beach not found"}), 404
         base = _doc_to_beach(docs[0])
         lat, lon = base["latitude"], base["longitude"]
-        base["forecast"] = get_forecast_data(lat, lon) if lat is not None and lon is not None else []
+        base["forecast"] = (
+            [
+                {
+                    "time": f.get("time"),
+                    "wave_height_m": f.get("wave_height_m"),
+                    "wave_period_s": f.get("wave_period_s"),
+                    "wave_direction_deg": f.get("wave_direction_deg"),
+                    "sea_surface_temperature_c": f.get("sea_surface_temperature_c"),
+                    "air_temperature_c": f.get("air_temperature_c"),
+                    "wind_speed_kmh": f.get("wind_speed_kmh"),
+                    "wind_direction_deg": f.get("wind_direction_deg"),
+                }
+                for f in (get_forecast_data(lat, lon) or [])
+            ]
+            if lat is not None and lon is not None
+            else []
+        )
         base["google_weather"] = get_google_weather_data(lat, lon) if lat is not None and lon is not None else {}
         return jsonify(base)
     except Exception as e:
