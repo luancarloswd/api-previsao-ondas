@@ -80,24 +80,47 @@ def _doc_to_beach(doc):
     return OrderedDict([
         ("name", d.get("name")),
         ("neighborhood", d.get("neighborhood")),
+        ("city", d.get("city")),
         ("state", (d.get("state") or "").upper()),
         ("latitude", lat),
         ("longitude", lon),
         ("google_maps", f"https://maps.google.com/?q={lat},{lon}" if lat is not None and lon is not None else None),
-        ("city", d.get("city")),
     ])
 
 
 def _reorder_beach_payload(d: dict) -> OrderedDict:
-    """Garante a ordem: name, neighborhood, state, latitude, longitude,
-    google_maps, city, forecast, google_weather, marine, e depois quaisquer extras."""
+    """Garante a ordem exata do payload de praia e também reordena as chaves
+    internas de `google_weather` conforme o shape desejado."""
     ordered = OrderedDict()
-    for k in [
-        "name", "neighborhood", "state", "latitude", "longitude",
-        "google_maps", "city", "forecast", "google_weather", "marine"
-    ]:
-        if k in d:
+
+    # Top-level na ordem solicitada
+    top_order = [
+        "name", "neighborhood", "city", "state", "latitude", "longitude",
+        "google_maps", "forecast", "google_weather", "marine"
+    ]
+
+    for k in top_order:
+        if k == "google_weather" and isinstance(d.get("google_weather"), dict):
+            gw = d.get("google_weather") or {}
+            gw_order = [
+                "condition_text", "icon_url", "temperature_c", "apparent_temperature_c",
+                "dew_point_c", "heat_index_c", "wind_chill_c", "humidity_percent",
+                "uv_index", "pressure_mbar", "wind_direction", "wind_cardinal",
+                "wind_speed_kmh", "wind_gust_kmh", "visibility_km", "cloud_cover",
+                "thunder_probability", "precipitation_mm", "rain_probability", "condition"
+            ]
+            gw_ord = OrderedDict()
+            for kk in gw_order:
+                if kk in gw:
+                    gw_ord[kk] = gw[kk]
+            for kk, vv in gw.items():
+                if kk not in gw_ord:
+                    gw_ord[kk] = vv
+            ordered["google_weather"] = gw_ord
+        elif k in d:
             ordered[k] = d[k]
+
+    # Campos extras
     for k, v in d.items():
         if k not in ordered:
             ordered[k] = v
@@ -265,12 +288,12 @@ def get_google_weather_data(lat, lon):
         "dew_point_c": None,
         "heat_index_c": None,
         "wind_chill_c": None,
-        "humidity_percent_gw": None,
+        "humidity_percent": None,
         "uv_index": None,
         "pressure_mbar": None,
         "wind_direction": None,
         "wind_cardinal": None,
-        "wind_speed_kmh_gw": None,
+        "wind_speed_kmh": None,
         "wind_gust_kmh": None,
         "visibility_km": None,
         "cloud_cover": None,
@@ -428,12 +451,12 @@ def get_google_weather_data(lat, lon):
             "dew_point_c": dew,
             "heat_index_c": heat,
             "wind_chill_c": chill,
-            "humidity_percent_gw": humidity,
+            "humidity_percent": humidity,
             "uv_index": uv,
             "pressure_mbar": pressure,
             "wind_direction": wind_deg,
             "wind_cardinal": deg_to_cardinal(wind_deg) if wind_deg is not None else None,
-            "wind_speed_kmh_gw": wind_speed,
+            "wind_speed_kmh": wind_speed,
             "wind_gust_kmh": wind_gust,
             "visibility_km": vis,
             "cloud_cover": clouds,
@@ -526,6 +549,8 @@ def beach_by_state_and_name(state, name):
                 ("swell_period_s", None),
                 ("sea_surface_temperature_c", None),
             ])
+        # Ordena top-level e google_weather internamente
+        base = _reorder_beach_payload(base)
         return jsonify(base)
     except Exception as e:
         return jsonify({"error": f"/beaches/{state}/{name} -> {e}"}), 500
@@ -559,6 +584,8 @@ def forecast_by_name_only(name):
                 ("swell_period_s", None),
                 ("sea_surface_temperature_c", None),
             ])
+        # Ordena top-level e google_weather internamente
+        base = _reorder_beach_payload(base)
         return jsonify(base)
     except Exception as e:
         return jsonify({"error": f"/beach/{name}/forecast -> {e}"}), 500
