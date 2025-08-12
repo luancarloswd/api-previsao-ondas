@@ -3,20 +3,17 @@ from flask import Flask, jsonify, request
 from flask_cors import CORS
 import os, json, base64, requests
 
-
 def as_float(v):
     try:
         return float(v)
     except Exception:
         return None
 
-
 def _num(d, *path):
     cur = d or {}
     for k in path:
         cur = (cur or {}).get(k)
     return as_float(cur)
-
 
 def deg_to_cardinal(deg):
     if deg is None:
@@ -30,23 +27,18 @@ def deg_to_cardinal(deg):
     i = int((deg % 360) / 22.5 + 0.5) % 16
     return dirs[i]
 
-
 import firebase_admin
 from firebase_admin import credentials, firestore
 
 app = Flask(__name__)
-app.url_map.strict_slashes = False  # aceita /beaches e /beaches/
+app.url_map.strict_slashes = False
 CORS(app)
 
-# >>> MANTER A CHAVE QUE JÁ EXISTE NO PROJETO <<<
-# Ex.: GOOGLE_API_KEY = "...."
 GOOGLE_API_KEY = "AIzaSyByiDrtIP05T3fIhFWejFgFvhWmjVk5Ju4"
-
 BEACHES_COLLECTION = os.getenv("BEACHES_COLLECTION", "beaches")
 TIMEZONE = os.getenv("TIMEZONE", "America/Sao_Paulo")
 FIREBASE_PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID")
 
-# ---- Firebase init (3 modos: ADC / JSON / B64) ----
 if not firebase_admin._apps:
     cred_json = os.getenv("FIREBASE_CREDENTIALS_JSON")
     cred_b64  = os.getenv("FIREBASE_CREDENTIALS_B64")
@@ -58,12 +50,10 @@ if not firebase_admin._apps:
         cred = credentials.Certificate(data)
         firebase_admin.initialize_app(cred, {"projectId": FIREBASE_PROJECT_ID} if FIREBASE_PROJECT_ID else {})
     else:
-        # Cloud Run: usa a service account atribuída no deploy
         firebase_admin.initialize_app()
 
 db = firestore.client()
 
-# ---- Helpers ----
 def _doc_to_beach(doc):
     d = doc.to_dict()
     lat = as_float(d.get("latitude"))
@@ -78,23 +68,16 @@ def _doc_to_beach(doc):
         "google_maps": f"https://maps.google.com/?q={lat},{lon}" if lat is not None and lon is not None else None,
     }
 
-
 def get_forecast_data(lat, lon):
     try:
         m = requests.get(
             "https://marine-api.open-meteo.com/v1/marine",
-            params=dict(
-                latitude=lat, longitude=lon, timezone=TIMEZONE, forecast_days=1,
-                hourly="wave_height,wave_direction,wave_period,sea_surface_temperature",
-            ),
+            params=dict(latitude=lat, longitude=lon, timezone=TIMEZONE, forecast_days=1, hourly="wave_height,wave_direction,wave_period,sea_surface_temperature"),
             timeout=20,
         ).json()
         w = requests.get(
             "https://api.open-meteo.com/v1/forecast",
-            params=dict(
-                latitude=lat, longitude=lon, timezone=TIMEZONE, forecast_days=1,
-                hourly="temperature_2m,wind_speed_10m,wind_direction_10m",
-            ),
+            params=dict(latitude=lat, longitude=lon, timezone=TIMEZONE, forecast_days=1, hourly="temperature_2m,wind_speed_10m,wind_direction_10m"),
             timeout=20,
         ).json()
         times = (m.get("hourly", {}) or {}).get("time") or []
@@ -116,14 +99,37 @@ def get_forecast_data(lat, lon):
     except Exception:
         return []
 
-
 def get_google_weather_data(lat, lon):
-    """Chama Google Weather. Envia a API key **também** como query param (além de header),
-    aceita resposta JSON mesmo sem content-type perfeito e mapeia campos com
-    fallback para diferentes formatos (degrees/value). Em erro, retorna {}.
+    """Chama Google Weather e sempre devolve um objeto com TODAS as chaves do shape.
+    Envia a API key via header e query, faz parsing tolerante e, em falha, retorna
+    o shape com valores None (em vez de {}).
     """
+    # Shape base com todas as chaves
+    base = {
+        "condition_text": None,
+        "icon_url": None,
+        "temperature_c": None,
+        "apparent_temperature_c": None,
+        "dew_point_c": None,
+        "heat_index_c": None,
+        "wind_chill_c": None,
+        "humidity_percent": None,
+        "uv_index": None,
+        "pressure_mbar": None,
+        "wind_direction": None,
+        "wind_cardinal": None,
+        "wind_speed_kmh": None,
+        "wind_gust_kmh": None,
+        "visibility_km": None,
+        "cloud_cover": None,
+        "thunder_probability": None,
+        "precipitation_mm": None,
+        "rain_probability": None,
+        "condition": None,
+    }
+
     if not GOOGLE_API_KEY:
-        return {}
+        return base
 
     def _path_any(d, paths):
         for p in paths:
@@ -142,25 +148,23 @@ def get_google_weather_data(lat, lon):
         url = "https://weather.googleapis.com/v1/currentConditions:lookup"
         headers = {
             "Accept": "application/json",
-            "X-Goog-FieldMask": "currentConditions"
+            "X-Goog-FieldMask": "currentConditions",
+            "X-Goog-Api-Key": GOOGLE_API_KEY,
         }
         params = {
             "location.latitude": float(lat),
             "location.longitude": float(lon),
-            # Envia a key na URL para compatibilidade com restrições da API key
             "key": GOOGLE_API_KEY,
         }
         r = requests.get(url, headers=headers, params=params, timeout=15)
-
-        # Se vier erro/HTML, retorna {}
-        ctype = r.headers.get("content-type", "")
         if r.status_code >= 400:
-            return {}
+            print(f"[GW] HTTP {r.status_code} ctype={r.headers.get('content-type')} body={r.text[:200]}")
+            return base
         try:
             data = r.json()
         except Exception:
-            # Mesmo que o content-type não esteja correto, tente parsear; se falhar, {}
-            return {}
+            print(f"[GW] Non-JSON ctype={r.headers.get('content-type')} body={r.text[:200]}")
+            return base
 
         cc = {}
         if isinstance(data, dict):
@@ -172,7 +176,9 @@ def get_google_weather_data(lat, lon):
             else:
                 cc = data
 
-        # Campos principais
+        if not cc:
+            return base
+
         cond_type = ((cc.get("weatherCondition") or {}).get("type") or "").strip()
         cond_desc = (((cc.get("weatherCondition") or {}).get("description") or {}).get("text") or None)
         condition_up = cond_type.upper() if cond_type else None
@@ -195,7 +201,7 @@ def get_google_weather_data(lat, lon):
         precip_mm = _path_any(cc, [["precipitation", "intensity", "value"], ["precipitation", "value"]])
         rain_prob = _path_any(cc, [["precipitation", "probability", "percent"], ["precipitationProbability", "percent"], ["precipitationProbability"]])
 
-        return {
+        base.update({
             "condition_text": cond_desc,
             "icon_url": icon_url,
             "temperature_c": temp,
@@ -207,7 +213,7 @@ def get_google_weather_data(lat, lon):
             "uv_index": uv,
             "pressure_mbar": pressure,
             "wind_direction": wind_deg,
-            "wind_cardinal": deg_to_cardinal(wind_deg),
+            "wind_cardinal": deg_to_cardinal(wind_deg) if wind_deg is not None else None,
             "wind_speed_kmh": wind_speed,
             "wind_gust_kmh": wind_gust,
             "visibility_km": vis,
@@ -216,55 +222,17 @@ def get_google_weather_data(lat, lon):
             "precipitation_mm": precip_mm,
             "rain_probability": rain_prob,
             "condition": condition_up,
-        }
-    except Exception:
-        return {}
-
-        condition = (cc.get("weatherCondition", {}) or {}).get("type") or ""
-        condition_up = condition.upper()
-        icon_url = f"https://maps.gstatic.com/weather/v1/{condition.lower()}" if condition else None
-
-        wind_deg = _num(cc, "wind", "direction", "degrees")
-        return {
-            "condition_text": (cc.get("weatherCondition", {}) or {}).get("description", {}).get("text"),
-            "icon_url": icon_url,
-            "temperature_c": _num(cc, "temperature", "degrees"),
-            "apparent_temperature_c": _num(cc, "feelsLikeTemperature", "degrees"),
-            "dew_point_c": _num(cc, "dewPoint", "degrees"),
-            "heat_index_c": _num(cc, "heatIndex", "degrees"),
-            "wind_chill_c": _num(cc, "windChill", "degrees"),
-            "humidity_percent": _num(cc, "relativeHumidity"),
-            "uv_index": _num(cc, "uvIndex"),
-            "pressure_mbar": _num(cc, "airPressure", "meanSeaLevelMillibars"),
-            "wind_direction": wind_deg,
-            "wind_cardinal": deg_to_cardinal(wind_deg),
-            "wind_speed_kmh": _num(cc, "wind", "speed", "value"),
-            "wind_gust_kmh": _num(cc, "wind", "gust", "value"),
-            "visibility_km": _num(cc, "visibility", "value"),
-            "cloud_cover": _num(cc, "cloudCover", "percent"),
-            "thunder_probability": _num(cc, "thunderstormProbability", "percent"),
-            "precipitation_mm": _num(cc, "precipitation", "intensity", "value"),
-            "rain_probability": _num(cc, "precipitation", "probability", "percent"),
-            "condition": condition_up or None,
-        }
-    except Exception:
-        return {}
-
-
-# ---- Rotas ----
-@app.get("/healthz")
-def healthz():
-    try:
-        return jsonify({"ok": True})
+        })
+        return base
     except Exception as e:
-        return jsonify({"error": f"/healthz -> {e}"}), 500
-
+        print(f"[GW] Exception: {e}")
+        return base
 
 @app.get("/beaches")
 def list_all_beaches():
     try:
         want_details = request.args.get("details") in ("1", "true", "True", "yes")
-        limit = int(request.args.get("limit", "200"))  # impede puxar 500+ com detalhes
+        limit = int(request.args.get("limit", "200"))
         items = []
         for i, doc in enumerate(db.collection(BEACHES_COLLECTION).stream()):
             if i >= limit:
@@ -281,7 +249,6 @@ def list_all_beaches():
         return jsonify(items)
     except Exception as e:
         return jsonify({"error": f"/beaches -> {e}"}), 500
-
 
 @app.get("/beaches/<state>")
 def list_by_state(state):
@@ -306,18 +273,12 @@ def list_by_state(state):
     except Exception as e:
         return jsonify({"error": f"/beaches/{state} -> {e}"}), 500
 
-
 @app.get("/beaches/<state>/<name>")
 def beach_by_state_and_name(state, name):
     try:
         state = (state or "").upper()
         name = unquote(name or "")
-        docs = list(
-            db.collection(BEACHES_COLLECTION)
-              .where("state", "==", state)
-              .where("name", "==", name)
-              .stream()
-        )
+        docs = list(db.collection(BEACHES_COLLECTION).where("state", "==", state).where("name", "==", name).stream())
         if not docs:
             return jsonify({"error": "Beach not found"}), 404
         base = _doc_to_beach(docs[0])
@@ -328,16 +289,11 @@ def beach_by_state_and_name(state, name):
     except Exception as e:
         return jsonify({"error": f"/beaches/{state}/{name} -> {e}"}), 500
 
-
 @app.get("/beach/<name>/forecast")
 def forecast_by_name_only(name):
     try:
         name = unquote(name or "")
-        docs = list(
-            db.collection(BEACHES_COLLECTION)
-              .where("name", "==", name)
-              .stream()
-        )
+        docs = list(db.collection(BEACHES_COLLECTION).where("name", "==", name).stream())
         if not docs:
             return jsonify({"error": "Beach not found"}), 404
         base = _doc_to_beach(docs[0])
@@ -348,7 +304,5 @@ def forecast_by_name_only(name):
     except Exception as e:
         return jsonify({"error": f"/beach/{name}/forecast -> {e}"}), 500
 
-
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.getenv("PORT", 8080)))
-
