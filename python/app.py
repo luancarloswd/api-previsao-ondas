@@ -238,19 +238,58 @@ def get_google_weather_data(lat, lon):
         params = {
             "location.latitude": float(lat),
             "location.longitude": float(lon),
-            "key": GOOGLE_API_KEY,
+            "key": GOOGLE_API_KEY,  # compatibilidade com restrição de key
         }
-        r = session.get(url, headers=headers, params=params, timeout=DEFAULT_TIMEOUT)
-        if r.status_code >= 400:
-            print(f"[GW] HTTP {r.status_code} ctype={r.headers.get('content-type')} body={r.text[:200]}")
+
+        # 1ª tentativa: com FieldMask + key em header+query
+        r = requests.get(url, headers=headers, params=params, timeout=6)
+        if r.status_code == 400:
+            # Mostra a mensagem completa do erro (não só os 200 chars)
+            try:
+                j = r.json()
+                print(f"[GW] 1st 400 message: {j}")
+            except Exception:
+                print(f"[GW] 1st 400 raw: {r.text[:500]}")
+
+            # 2ª tentativa: sem FieldMask
+            headers2 = {"Accept": "application/json", "X-Goog-Api-Key": GOOGLE_API_KEY}
+            r2 = requests.get(url, headers=headers2, params=params, timeout=6)
+            if r2.status_code == 400:
+                # 3ª tentativa: só query param (sem header X-Goog-Api-Key)
+                try:
+                    j2 = r2.json()
+                    print(f"[GW] 2nd 400 message: {j2}")
+                except Exception:
+                    print(f"[GW] 2nd 400 raw: {r2.text[:500]}")
+                headers3 = {"Accept": "application/json"}
+                r3 = requests.get(url, headers=headers3, params=params, timeout=6)
+                if r3.status_code >= 400:
+                    try:
+                        j3 = r3.json()
+                        print(f"[GW] 3rd {r3.status_code} message: {j3}")
+                    except Exception:
+                        print(f"[GW] 3rd {r3.status_code} raw: {r3.text[:500]}")
+                    return base
+                r = r3  # sucesso na 3ª tentativa
+            else:
+                r = r2  # sucesso na 2ª tentativa
+
+        elif r.status_code >= 400:
+            # Outros erros (403, etc.)
+            try:
+                print(f"[GW] {r.status_code} message: {r.json()}")
+            except Exception:
+                print(f"[GW] {r.status_code} raw: {r.text[:500]}")
             return base
+
+        # Parse do JSON (para qualquer uma das tentativas que deram <400)
         try:
             data = r.json()
         except Exception:
-            print(f"[GW] Non-JSON ctype={r.headers.get('content-type')} body={r.text[:200]}")
+            print(f"[GW] Non-JSON ctype={r.headers.get('content-type')} body={r.text[:500]}")
             return base
 
-        # Se não veio 'currentConditions' claro, tenta de novo sem FieldMask (fallback)
+        # Fallback adicional: se não achar currentConditions, tenta sem FieldMask (de novo)
         def _extract_cc(payload):
             if isinstance(payload, dict):
                 v = payload.get("currentConditions")
@@ -261,22 +300,30 @@ def get_google_weather_data(lat, lon):
             return payload if isinstance(payload, dict) else {}
 
         cc = _extract_cc(data)
-
         if not cc:
-            try:
-                r2 = requests.get(
-                    url,
-                    headers={"Accept": "application/json", "X-Goog-Api-Key": GOOGLE_API_KEY},  # sem FieldMask
-                    params={"location.latitude": float(lat), "location.longitude": float(lon), "key": GOOGLE_API_KEY},
-                    timeout=6,
-                )
-                if r2.status_code < 400:
-                    data2 = r2.json()
-                    cc = _extract_cc(data2)
-                else:
-                    print(f"[GW] fallback HTTP {r2.status_code} ctype={r2.headers.get('content-type')} body={r2.text[:200]}")
-            except Exception as _e:
-                print(f"[GW] fallback exception: {_e}")
+            r2 = requests.get(
+                url,
+                headers={"Accept": "application/json", "X-Goog-Api-Key": GOOGLE_API_KEY},
+                params={
+                    "location.latitude": float(lat),
+                    "location.longitude": float(lon),
+                    "key": GOOGLE_API_KEY,
+                },
+                timeout=6,
+            )
+            if r2.status_code < 400:
+                try:
+                    cc = _extract_cc(r2.json())
+                except Exception:
+                    print(
+                        f"[GW] fallback Non-JSON ctype={r2.headers.get('content-type')} body={r2.text[:500]}"
+                    )
+            else:
+                try:
+                    print(f"[GW] fallback {r2.status_code} message: {r2.json()}")
+                except Exception:
+                    print(f"[GW] fallback {r2.status_code} raw: {r2.text[:500]}")
+                return base
 
         if not cc:
             return base
