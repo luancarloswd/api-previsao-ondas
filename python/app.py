@@ -36,6 +36,8 @@ from firebase_admin import credentials, firestore
 
 app = Flask(__name__)
 app.url_map.strict_slashes = False
+app.config["JSON_SORT_KEYS"] = False
+app.config["JSONIFY_PRETTYPRINT_REGULAR"] = False
 CORS(app)
 
 GOOGLE_API_KEY = "AIzaSyByiDrtIP05T3fIhFWejFgFvhWmjVk5Ju4"
