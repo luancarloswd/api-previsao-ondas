@@ -64,21 +64,7 @@ session.mount('http://', adapter)
 session.mount('https://', adapter)
 DEFAULT_TIMEOUT = (2, 5)
 
-def _doc_to_beach_basic(doc):
-    d = doc.to_dict()
-    lat = as_float(d.get("latitude"))
-    lon = as_float(d.get("longitude"))
-    return OrderedDict([
-        ("name", d.get("name")),
-        ("neighborhood", d.get("neighborhood")),
-        ("city", d.get("city")),
-        ("state", (d.get("state") or "").upper()),
-        ("latitude", lat),
-        ("longitude", lon),
-        ("google_maps", f"https://maps.google.com/?q={lat},{lon}" if lat is not None and lon is not None else None),
-    ])
-
-def build_beach_entry(doc):
+def build_basic_entry(doc):
     d = doc.to_dict()
     lat = as_float(d.get("latitude"))
     lon = as_float(d.get("longitude"))
@@ -95,7 +81,7 @@ def build_beach_entry(doc):
 @app.get("/beaches")
 def get_all_beaches():
     docs = list(db.collection(BEACHES_COLLECTION).stream())
-    beaches = [build_beach_entry(doc) for doc in docs]
+    beaches = [build_basic_entry(doc) for doc in docs]
     return app.response_class(
         json.dumps(beaches, ensure_ascii=False),
         mimetype="application/json"
@@ -105,7 +91,7 @@ def get_all_beaches():
 def get_beaches_by_state(state):
     state = (state or "").upper()
     docs = list(db.collection(BEACHES_COLLECTION).where("state", "==", state).stream())
-    beaches = [build_beach_entry(doc) for doc in docs]
+    beaches = [build_basic_entry(doc) for doc in docs]
     return app.response_class(
         json.dumps(beaches, ensure_ascii=False),
         mimetype="application/json"
