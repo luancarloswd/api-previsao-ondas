@@ -95,7 +95,7 @@ def _reorder_beach_payload(d: dict) -> OrderedDict:
     # forecast item order
     fc_order = [
         "time", "wave_height_m", "wave_period_s", "wave_direction_deg",
-        "sea_surface_temperature_c", "air_temperature_c",
+        "sea_surface_temperature_c", "swell_period_s", "air_temperature_c",
         "wind_speed_kmh", "wind_direction_deg"
     ]
 
@@ -115,7 +115,12 @@ def _reorder_beach_payload(d: dict) -> OrderedDict:
                 if isinstance(it, dict):
                     o = OrderedDict()
                     for kk in fc_order:
-                        o[kk] = it.get(kk)
+                        if kk in it:
+                            o[kk] = it[kk]
+                    # campos extras
+                    for kk, vv in it.items():
+                        if kk not in o:
+                            o[kk] = vv
                     new_list.append(o)
                 else:
                     new_list.append(it)
@@ -124,10 +129,19 @@ def _reorder_beach_payload(d: dict) -> OrderedDict:
             gw = d.get("google_weather") or {}
             go = OrderedDict()
             for kk in gw_order:
-                go[kk] = gw.get(kk)
+                if kk in gw:
+                    go[kk] = gw[kk]
+            for kk, vv in gw.items():
+                if kk not in go:
+                    go[kk] = vv
             ordered["google_weather"] = go
-        else:
-            ordered[k] = d.get(k)
+        elif k in d:
+            ordered[k] = d[k]
+
+    # quaisquer extras vão ao final
+    for k, v in d.items():
+        if k not in ordered:
+            ordered[k] = v
     return ordered
 
 # =========================
@@ -294,11 +308,8 @@ def _doc_to_beach(doc):
 def build_beach_entry(doc):
     base = _doc_to_beach(doc)
     lat, lon = base.get("latitude"), base.get("longitude")
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        future_fc = executor.submit(get_forecast_data, lat, lon)
-        future_gw = executor.submit(get_google_weather_data, lat, lon)
-        base["forecast"] = future_fc.result()
-        base["google_weather"] = future_gw.result()
+    base["forecast"] = get_forecast_data(lat, lon)
+    base["google_weather"] = _reorder_beach_payload({"google_weather": get_google_weather_data(lat, lon)}).get("google_weather", {})
     return _reorder_beach_payload(base)
 
 # =========================
