@@ -27,7 +27,7 @@ ROI_POLY_PATH = os.path.join(SCRIPT_DIR, "masks", "roi_polygon.npy")
 EXCLUDE_POLY_PATH = os.path.join(SCRIPT_DIR, "masks", "exclude_polygon.npy")  # opcional (áreas a excluir)
 
 # ---------------- Visual/Dinâmica ----------------
-N_ARROWS = 420  # numero setas
+N_ARROWS = 600  # numero setas
 FPS = 25
 DURATION = 10
 STEP_SIZE = 0.35
