@@ -8,6 +8,8 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 import firebase_admin
 from firebase_admin import credentials, firestore
+from flask import send_file
+
 
 def as_float(v):
     try:
@@ -268,6 +270,13 @@ def beach_forecast_by_name(name):
         json.dumps(payload, ensure_ascii=False),
         mimetype="application/json"
     )
+    
+@app.get("/ondas.gif")
+def serve_ondas_gif():
+    gif_path = os.path.join(os.path.dirname(__file__), "python", "ondas.gif")
+    if not os.path.exists(gif_path):
+        return jsonify({"error": "Arquivo não encontrado"}), 404
+    return send_file(gif_path, mimetype="image/gif")
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.getenv("PORT", 8080)))
