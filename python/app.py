@@ -212,6 +212,45 @@ def build_beach_entry(doc):
     base["forecast"] = get_forecast_data(lat, lon)
     base["google_weather"] = OrderedDict(get_google_weather_data(lat, lon))
     return _reorder_beach_payload(base)
+    
+    @app.route("/beaches", methods=["GET"])
+def list_beaches():
+    result = []
+    for beach in db.beaches.find():
+        lat = beach["latitude"]
+        lon = beach["longitude"]
+        result.append({
+            "name": beach["name"],
+            "neighborhood": beach.get("neighborhood", ""),
+            "city": beach.get("city", ""),
+            "state": beach.get("state", ""),
+            "latitude": lat,
+            "longitude": lon,
+            "google_maps": f"https://maps.google.com/?q={lat},{lon}",
+            "forecast": get_forecast_data(lat, lon),
+            "google_weather": get_google_weather_data(lat, lon)
+        })
+    return jsonify(result)
+
+@app.route("/beaches/<state>", methods=["GET"])
+def list_by_state(state):
+    result = []
+    for beach in db.beaches.find({"state": state.upper()}):
+        lat = beach["latitude"]
+        lon = beach["longitude"]
+        result.append({
+            "name": beach["name"],
+            "neighborhood": beach.get("neighborhood", ""),
+            "city": beach.get("city", ""),
+            "state": beach.get("state", ""),
+            "latitude": lat,
+            "longitude": lon,
+            "google_maps": f"https://maps.google.com/?q={lat},{lon}",
+            "forecast": get_forecast_data(lat, lon),
+            "google_weather": get_google_weather_data(lat, lon)
+        })
+    return jsonify(result)
+
 
 @app.get("/beaches/<state>/<name>")
 def beach_by_state_and_name(state, name):
