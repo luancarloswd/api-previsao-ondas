@@ -327,13 +327,7 @@ def animate():
 
     try:
         gif_writer = animation.PillowWriter(fps=FPS)
-        ani.save(
-            GIF_OUT,
-            writer=gif_writer,
-            bbox_inches='tight',
-            pad_inches=0,
-            transparent=True,
-        )
+        ani.save(GIF_OUT, writer=gif_writer)
         print(f"GIF salvo em: {os.path.abspath(GIF_OUT)}")
     except Exception as e:
         print(f"Falha ao salvar GIF: {e}")
@@ -344,13 +338,7 @@ def animate():
                 fps=FPS, codec='libx264', bitrate=2200,
                 extra_args=['-pix_fmt', 'yuv420p'],
             )
-            ani.save(
-                MP4_OUT,
-                writer=mp4_writer,
-                bbox_inches='tight',
-                pad_inches=0,
-                transparent=True,
-            )
+            ani.save(MP4_OUT, writer=mp4_writer)
             print(f"MP4 salvo em: {os.path.abspath(MP4_OUT)}")
         except Exception as e:
             print(f"FFmpeg encontrado, mas falhou ao gerar MP4: {e}")
