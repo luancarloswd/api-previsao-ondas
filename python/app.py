@@ -165,7 +165,7 @@ def get_google_weather_data(lat, lon):
     )
     if resp.status_code != 200:
         return base
-    data = resp.json()
+    data = resp.json().get("currentConditions") or resp.json()
     if isinstance(data, list):
         data = data[0] if data else {}
     condition = data.get("weatherCondition")
@@ -181,11 +181,11 @@ def get_google_weather_data(lat, lon):
         "icon_url": f"{icon_base}.png" if icon_base else (
             f"https://maps.gstatic.com/weather/v1/{condition_type.lower()}" if condition_type else None
         ),
-        "temperature_c": (data.get("temperature") or {}).get("degrees"),
-        "apparent_temperature_c": (data.get("feelsLikeTemperature") or {}).get("degrees"),
-        "dew_point_c": (data.get("dewPoint") or {}).get("degrees"),
-        "heat_index_c": (data.get("heatIndex") or {}).get("degrees"),
-        "wind_chill_c": (data.get("windChill") or {}).get("degrees"),
+        "temperature_c": (data.get("temperature") or {}).get("value") or (data.get("temperature") or {}).get("degrees"),
+        "apparent_temperature_c": (data.get("feelsLikeTemperature") or {}).get("value"),
+        "dew_point_c": (data.get("dewPoint") or {}).get("value"),
+        "heat_index_c": (data.get("heatIndex") or {}).get("value"),
+        "wind_chill_c": (data.get("windChill") or {}).get("value"),
         "humidity_percent": data.get("relativeHumidity"),
         "uv_index": data.get("uvIndex"),
         "pressure_mbar": (data.get("airPressure") or {}).get("meanSeaLevelMillibars"),
