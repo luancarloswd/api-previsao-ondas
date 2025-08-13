@@ -29,10 +29,12 @@ def deg_to_cardinal(deg):
 
 app = Flask(__name__)
 app.url_map.strict_slashes = False
+# Garante que a serialização NÃO ordene chaves automaticamente (Flask >= 2.2)
 try:
     app.json.sort_keys = False
 except Exception:
     pass
+# Compatibilidade com versões anteriores do Flask
 app.config["JSON_SORT_KEYS"] = False
 app.config["JSONIFY_PRETTYPRINT_REGULAR"] = False
 CORS(app)
@@ -80,14 +82,16 @@ def _doc_to_beach(doc):
 
 def _reorder_beach_payload(d: dict) -> OrderedDict:
     ordered = OrderedDict()
+    # Ordem fixa
     order_keys = [
         "name", "neighborhood", "city", "state",
         "latitude", "longitude", "google_maps",
-        "forecast", "marine", "google_weather"
+        "forecast", "google_weather"
     ]
     for key in order_keys:
         if key in d:
             ordered[key] = d[key]
+    # Adiciona demais campos que não estão na ordem fixa
     for key, value in d.items():
         if key not in ordered:
             ordered[key] = value
@@ -95,7 +99,7 @@ def _reorder_beach_payload(d: dict) -> OrderedDict:
 
 def get_forecast_data(lat, lon):
     if lat is None or lon is None:
-        return {}
+        return []
     with ThreadPoolExecutor(max_workers=2) as executor:
         future_m = executor.submit(
             session.get,
@@ -117,45 +121,30 @@ def get_forecast_data(lat, lon):
                 longitude=lon,
                 timezone=TIMEZONE,
                 forecast_days=1,
-                hourly="temperature_2m,wind_speed_10m,wind_direction_10m,relative_humidity_2m,surface_pressure",
+                hourly="temperature_2m,wind_speed_10m,wind_direction_10m",
             ),
             timeout=DEFAULT_TIMEOUT,
         )
         m = future_m.result().json()
         w = future_w.result().json()
+    times = (m.get("hourly", {}) or {}).get("time") or []
     hm = m.get("hourly", {}) or {}
     hw = w.get("hourly", {}) or {}
-    return OrderedDict({
-        "air_temperature_c": as_float((hw.get("temperature_2m") or [None])[0]),
-        "wind_speed_kmh": as_float((hw.get("wind_speed_10m") or [None])[0]),
-        "wind_direction_deg": as_float((hw.get("wind_direction_10m") or [None])[0]),
-        "humidity_percent": as_float((hw.get("relative_humidity_2m") or [None])[0]),
-        "surface_pressure": as_float((hw.get("surface_pressure") or [None])[0])
-    })
-
-def get_marine_data(lat, lon):
-    if lat is None or lon is None:
-        return {}
-    resp = session.get(
-        "https://marine-api.open-meteo.com/v1/marine",
-        params=dict(
-            latitude=lat,
-            longitude=lon,
-            timezone=TIMEZONE,
-            forecast_days=1,
-            hourly="wave_height,wave_direction,wave_period,swell_wave_period,sea_surface_temperature",
-        ),
-        timeout=DEFAULT_TIMEOUT,
-    )
-    m = resp.json()
-    hm = m.get("hourly", {}) or {}
-    return OrderedDict({
-        "wave_height_m": as_float((hm.get("wave_height") or [None])[0]),
-        "wave_direction_deg": as_float((hm.get("wave_direction") or [None])[0]),
-        "wave_period_s": as_float((hm.get("wave_period") or [None])[0]),
-        "swell_period_s": as_float((hm.get("swell_wave_period") or [None])[0]),
-        "sea_surface_temperature_c": as_float((hm.get("sea_surface_temperature") or [None])[0])
-    })
+    out = []
+    for i in range(len(times)):
+        out.append(
+            OrderedDict([
+                ("time", times[i]),
+                ("wave_height_m", as_float((hm.get("wave_height") or [None])[i])),
+                ("wave_period_s", as_float((hm.get("wave_period") or [None])[i])),
+                ("wave_direction_deg", as_float((hm.get("wave_direction") or [None])[i])),
+                ("sea_surface_temperature_c", as_float((hm.get("sea_surface_temperature") or [None])[i])),
+                ("air_temperature_c", as_float((hw.get("temperature_2m") or [None])[i])),
+                ("wind_speed_kmh", as_float((hw.get("wind_speed_10m") or [None])[i])),
+                ("wind_direction_deg", as_float((hw.get("wind_direction_10m") or [None])[i]))
+            ])
+        )
+    return out
 
 def get_google_weather_data(lat, lon):
     base = {k: None for k in [
@@ -221,7 +210,6 @@ def build_beach_entry(doc):
     base = _doc_to_beach(doc)
     lat, lon = base.get("latitude"), base.get("longitude")
     base["forecast"] = get_forecast_data(lat, lon)
-    base["marine"] = get_marine_data(lat, lon)
     base["google_weather"] = OrderedDict(get_google_weather_data(lat, lon))
     return _reorder_beach_payload(base)
 
@@ -245,23 +233,6 @@ def forecast_by_name_only(name):
         return jsonify({"error": "Beach not found"}), 404
     return app.response_class(
         json.dumps(build_beach_entry(docs[0]), ensure_ascii=False),
-        mimetype="application/json"
-    )
-
-@app.get("/beaches")
-def list_all_beaches():
-    docs = list(db.collection(BEACHES_COLLECTION).stream())
-    return app.response_class(
-        json.dumps([build_beach_entry(doc) for doc in docs], ensure_ascii=False),
-        mimetype="application/json"
-    )
-
-@app.get("/beaches/<state>")
-def list_beaches_by_state(state):
-    state = (state or "").upper()
-    docs = list(db.collection(BEACHES_COLLECTION).where("state", "==", state).stream())
-    return app.response_class(
-        json.dumps([build_beach_entry(doc) for doc in docs], ensure_ascii=False),
         mimetype="application/json"
     )
 
