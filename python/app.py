@@ -64,7 +64,7 @@ session.mount('http://', adapter)
 session.mount('https://', adapter)
 DEFAULT_TIMEOUT = (2, 5)
 
-def _doc_to_beach(doc):
+def _doc_to_beach_basic(doc):
     d = doc.to_dict()
     lat = as_float(d.get("latitude"))
     lon = as_float(d.get("longitude"))
@@ -78,166 +78,17 @@ def _doc_to_beach(doc):
         ("google_maps", f"https://maps.google.com/?q={lat},{lon}" if lat is not None and lon is not None else None),
     ])
 
-def _reorder_beach_payload(d: dict) -> OrderedDict:
-    ordered = OrderedDict()
-    order_keys = [
-        "name", "neighborhood", "city", "state",
-        "latitude", "longitude", "google_maps",
-        "forecast", "google_weather"
-    ]
-    for key in order_keys:
-        if key in d:
-            ordered[key] = d[key]
-    for key, value in d.items():
-        if key not in ordered:
-            ordered[key] = value
-    return ordered
-
-def get_forecast_data(lat, lon):
-    if lat is None or lon is None:
-        return []
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        future_m = executor.submit(
-            session.get,
-            "https://marine-api.open-meteo.com/v1/marine",
-            params=dict(
-                latitude=lat,
-                longitude=lon,
-                timezone=TIMEZONE,
-                forecast_days=1,
-                hourly="wave_height,wave_direction,wave_period,swell_wave_period,sea_surface_temperature",
-            ),
-            timeout=DEFAULT_TIMEOUT,
-        )
-        future_w = executor.submit(
-            session.get,
-            "https://api.open-meteo.com/v1/forecast",
-            params=dict(
-                latitude=lat,
-                longitude=lon,
-                timezone=TIMEZONE,
-                forecast_days=1,
-                hourly="temperature_2m,wind_speed_10m,wind_direction_10m",
-            ),
-            timeout=DEFAULT_TIMEOUT,
-        )
-        m = future_m.result().json()
-        w = future_w.result().json()
-    times = (m.get("hourly", {}) or {}).get("time") or []
-    hm = m.get("hourly", {}) or {}
-    hw = w.get("hourly", {}) or {}
-    out = []
-    for i in range(len(times)):
-        out.append(
-            OrderedDict([
-                ("time", times[i]),
-                ("wave_height_m", as_float((hm.get("wave_height") or [None])[i])),
-                ("wave_period_s", as_float((hm.get("wave_period") or [None])[i])),
-                ("wave_direction_deg", as_float((hm.get("wave_direction") or [None])[i])),
-                ("sea_surface_temperature_c", as_float((hm.get("sea_surface_temperature") or [None])[i])),
-                ("air_temperature_c", as_float((hw.get("temperature_2m") or [None])[i])),
-                ("wind_speed_kmh", as_float((hw.get("wind_speed_10m") or [None])[i])),
-                ("wind_direction_deg", as_float((hw.get("wind_direction_10m") or [None])[i]))
-            ])
-        )
-    return out
-
-def get_google_weather_data(lat, lon):
-    base = {k: None for k in [
-        "condition_text", "icon_url", "temperature_c", "apparent_temperature_c",
-        "dew_point_c", "heat_index_c", "wind_chill_c", "humidity_percent",
-        "uv_index", "pressure_mbar", "wind_direction", "wind_cardinal",
-        "wind_speed_kmh", "wind_gust_kmh", "visibility_km", "cloud_cover",
-        "thunder_probability", "precipitation_mm", "rain_probability", "condition"
-    ]}
-    if not GOOGLE_API_KEY or lat is None or lon is None:
-        return base
-    resp = session.get(
-        "https://weather.googleapis.com/v1/currentConditions:lookup",
-        params={
-            "key": GOOGLE_API_KEY,
-            "location.latitude": lat,
-            "location.longitude": lon,
-            "languageCode": "pt-BR",
-            "unitsSystem": "METRIC"
-        },
-        timeout=DEFAULT_TIMEOUT,
-    )
-    if resp.status_code != 200:
-        return base
-    data = resp.json().get("currentConditions") or resp.json()
-    if isinstance(data, list):
-        data = data[0] if data else {}
-    condition = data.get("weatherCondition")
-    if isinstance(condition, list):
-        condition = condition[0] if condition else {}
-    elif not isinstance(condition, dict):
-        condition = {}
-    description = condition.get("description") or {}
-    condition_type = condition.get("type")
-    icon_base = data.get("iconBaseUri")
-    base.update({
-        "condition_text": description.get("text"),
-        "icon_url": f"{icon_base}.png" if icon_base else (
-            f"https://maps.gstatic.com/weather/v1/{condition_type.lower()}" if condition_type else None
-        ),
-        "temperature_c": (data.get("temperature") or {}).get("value") or (data.get("temperature") or {}).get("degrees"),
-        "apparent_temperature_c": (data.get("feelsLikeTemperature") or {}).get("value") or (data.get("feelsLikeTemperature") or {}).get("degrees"),
-        "dew_point_c": (data.get("dewPoint") or {}).get("value") or (data.get("dewPoint") or {}).get("degrees"),
-        "heat_index_c": (data.get("heatIndex") or {}).get("value") or (data.get("heatIndex") or {}).get("degrees"),
-        "wind_chill_c": (data.get("windChill") or {}).get("value") or (data.get("windChill") or {}).get("degrees"),
-        "humidity_percent": data.get("relativeHumidity"),
-        "uv_index": data.get("uvIndex"),
-        "pressure_mbar": (data.get("airPressure") or {}).get("meanSeaLevelMillibars"),
-        "wind_direction": (data.get("wind") or {}).get("direction", {}).get("degrees"),
-        "wind_cardinal": (data.get("wind") or {}).get("direction", {}).get("cardinal"),
-        "wind_speed_kmh": (data.get("wind") or {}).get("speed", {}).get("value"),
-        "wind_gust_kmh": (data.get("wind") or {}).get("gust", {}).get("value"),
-        "visibility_km": (data.get("visibility") or {}).get("distance"),
-        "cloud_cover": data.get("cloudCover"),
-        "thunder_probability": data.get("thunderstormProbability"),
-        "precipitation_mm": (data.get("precipitation") or {}).get("qpf", {}).get("quantity"),
-        "rain_probability": (data.get("precipitation") or {}).get("probability", {}).get("percent"),
-        "condition": condition_type,
-    })
-    return base
-
-def build_beach_entry(doc):
-    base = _doc_to_beach(doc)
-    lat, lon = base.get("latitude"), base.get("longitude")
-    base["forecast"] = get_forecast_data(lat, lon)
-    base["google_weather"] = OrderedDict(get_google_weather_data(lat, lon))
-    return _reorder_beach_payload(base)
-    
-@app.get("/beaches/<state>/<name>")
-def beach_by_state_and_name(state, name):
-    state = (state or "").upper()
-    name = unquote(name or "")
-    docs = list(db.collection(BEACHES_COLLECTION).where("state", "==", state).where("name", "==", name).stream())
-    if not docs:
-        return jsonify({"error": "Beach not found"}), 404
-    return app.response_class(
-        json.dumps(build_beach_entry(docs[0]), ensure_ascii=False),
-        mimetype="application/json"
-    )
-
-@app.get("/beach/<name>/forecast")
-def forecast_by_name_only(name):
-    name = unquote(name or "")
-    docs = list(db.collection(BEACHES_COLLECTION).where("name", "==", name).stream())
-    if not docs:
-        return jsonify({"error": "Beach not found"}), 404
-    return app.response_class(
-        json.dumps(build_beach_entry(docs[0]), ensure_ascii=False),
-        mimetype="application/json"
-    )
+def _doc_to_beach(doc):
+    return _doc_to_beach_basic(doc)
 
 @app.get("/beaches")
 def get_all_beaches():
     docs = list(db.collection(BEACHES_COLLECTION).stream())
-    beaches = [build_beach_entry(doc) for doc in docs]
+    beaches = [_doc_to_beach(doc) for doc in docs]
     return app.response_class(
         json.dumps(beaches, ensure_ascii=False),
+        mimetype="application/json"
+    ),
         mimetype="application/json"
     )
 
@@ -245,11 +96,10 @@ def get_all_beaches():
 def get_beaches_by_state(state):
     state = (state or "").upper()
     docs = list(db.collection(BEACHES_COLLECTION).where("state", "==", state).stream())
-    beaches = [build_beach_entry(doc) for doc in docs]
+    beaches = [_doc_to_beach(doc) for doc in docs]
     return app.response_class(
         json.dumps(beaches, ensure_ascii=False),
         mimetype="application/json"
+    ),
+        mimetype="application/json"
     )
-
-if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.getenv("PORT", 8080)))
