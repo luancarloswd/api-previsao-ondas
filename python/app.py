@@ -181,11 +181,87 @@ def get_forecast_data(lat, lon):
         return []
 
 def get_google_weather_data(lat, lon):
-    base = {"condition_text": None, "icon_url": None, "temperature_c": None, "apparent_temperature_c": None, "dew_point_c": None, "heat_index_c": None, "wind_chill_c": None, "humidity_percent": None, "uv_index": None, "pressure_mbar": None, "wind_direction": None, "wind_cardinal": None, "wind_speed_kmh": None, "wind_gust_kmh": None, "visibility_km": None, "cloud_cover": None, "thunder_probability": None, "precipitation_mm": None, "rain_probability": None, "condition": None}
+    base = {
+        "condition_text": None,
+        "icon_url": None,
+        "temperature_c": None,
+        "apparent_temperature_c": None,
+        "dew_point_c": None,
+        "heat_index_c": None,
+        "wind_chill_c": None,
+        "humidity_percent": None,
+        "uv_index": None,
+        "pressure_mbar": None,
+        "wind_direction": None,
+        "wind_cardinal": None,
+        "wind_speed_kmh": None,
+        "wind_gust_kmh": None,
+        "visibility_km": None,
+        "cloud_cover": None,
+        "thunder_probability": None,
+        "precipitation_mm": None,
+        "rain_probability": None,
+        "condition": None,
+    }
     if not GOOGLE_API_KEY or lat is None or lon is None:
         return base
     try:
-        return base  # Simplificado
+        resp = session.get(
+            "https://weather.googleapis.com/v1/currentConditions:lookup",
+            params={
+                "key": GOOGLE_API_KEY,
+                "location.latitude": lat,
+                "location.longitude": lon,
+            },
+            timeout=DEFAULT_TIMEOUT,
+        )
+        data = resp.json()
+        if isinstance(data, list):
+            data = data[0] if data else {}
+        condition = data.get("weatherCondition") or {}
+        description = condition.get("description") or {}
+        condition_type = condition.get("type")
+        base.update(
+            {
+                "condition_text": description.get("text"),
+                "icon_url": f"https://maps.gstatic.com/weather/v1/{condition_type.lower()}"
+                if condition_type
+                else None,
+                "temperature_c": (data.get("temperature") or {}).get("degrees"),
+                "apparent_temperature_c": (data.get("feelsLikeTemperature") or {}).get("degrees"),
+                "dew_point_c": (data.get("dewPoint") or {}).get("degrees"),
+                "heat_index_c": (data.get("heatIndex") or {}).get("degrees"),
+                "wind_chill_c": (data.get("windChill") or {}).get("degrees"),
+                "humidity_percent": data.get("relativeHumidity"),
+                "uv_index": data.get("uvIndex"),
+                "pressure_mbar": (data.get("airPressure") or {}).get(
+                    "meanSeaLevelMillibars"
+                ),
+                "wind_direction": (data.get("wind") or {})
+                .get("direction", {})
+                .get("degrees"),
+                "wind_cardinal": (data.get("wind") or {})
+                .get("direction", {})
+                .get("cardinal"),
+                "wind_speed_kmh": (data.get("wind") or {})
+                .get("speed", {})
+                .get("value"),
+                "wind_gust_kmh": (data.get("wind") or {})
+                .get("gust", {})
+                .get("value"),
+                "visibility_km": (data.get("visibility") or {}).get("distance"),
+                "cloud_cover": data.get("cloudCover"),
+                "thunder_probability": data.get("thunderstormProbability"),
+                "precipitation_mm": (data.get("precipitation") or {})
+                .get("qpf", {})
+                .get("quantity"),
+                "rain_probability": (data.get("precipitation") or {})
+                .get("probability", {})
+                .get("percent"),
+                "condition": condition_type,
+            }
+        )
+        return base
     except Exception:
         return base
 
