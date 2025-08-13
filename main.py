@@ -1,26 +1,38 @@
+import os
+import json
+import base64
+import requests
+from concurrent.futures import ThreadPoolExecutor
+
+import firebase_admin
+from firebase_admin import credentials, firestore
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from pymongo import MongoClient
-from bson import ObjectId
-import requests
-import os
 from dotenv import load_dotenv
 
 # Carregar .env
 load_dotenv()
 
-# Conexão MongoDB
-MONGO_URL = os.getenv("MONGO_URL")
+# Configurações Firebase/Firestore
 GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
 ACCESS_KEY = os.getenv("ACCESS_KEY")
+BEACHES_COLLECTION = os.getenv("BEACHES_COLLECTION", "beaches")
 print(f"[DEBUG] ACCESS_KEY carregada: {ACCESS_KEY}")
 
-if not MONGO_URL:
-    MONGO_URL = "mongodb+srv://admin:surf20255@cluster0.nnkjrl1.mongodb.net/?retryWrites=true&w=majority&appName=Cluster0"
+if not firebase_admin._apps:
+    cred_json = os.getenv("FIREBASE_CREDENTIALS_JSON")
+    cred_b64 = os.getenv("FIREBASE_CREDENTIALS_B64")
+    if cred_json:
+        cred = credentials.Certificate(json.loads(cred_json))
+    elif cred_b64:
+        data = json.loads(base64.b64decode(cred_b64).decode("utf-8"))
+        cred = credentials.Certificate(data)
+    else:
+        raise RuntimeError("Credenciais do Firebase não encontradas")
+    firebase_admin.initialize_app(cred, {"projectId": os.getenv("FIREBASE_PROJECT_ID")})
 
-client = MongoClient(MONGO_URL)
-db = client["api-surf"]
-collection = db["praias"]
+db = firestore.client()
+DEFAULT_TIMEOUT = 10
 
 # Iniciar FastAPI
 app = FastAPI(title="Hie Wave API 🌊 - Praias e Previsão")
@@ -63,27 +75,33 @@ def serialize_praia(praia):
 
 @app.get("/beaches")
 def listar_todas():
-    praias = list(collection.find())
-    return [serialize_praia(p) for p in praias]
+    docs = db.collection(BEACHES_COLLECTION).stream()
+    return [serialize_praia(doc.to_dict()) for doc in docs]
 
 @app.get("/beaches/{estado}")
 def listar_por_estado(estado: str):
-    praias = list(collection.find({"estado": estado.upper()}))
-    return [serialize_praia(p) for p in praias]
+    docs = db.collection(BEACHES_COLLECTION).where("estado", "==", estado.upper()).stream()
+    return [serialize_praia(doc.to_dict()) for doc in docs]
 
 @app.get("/beaches/{estado}/{nome}")
 def praia_estado_nome(estado: str, nome: str):
-    praia = collection.find_one({"estado": estado.upper(), "nome": nome})
-    if not praia:
+    docs = list(
+        db.collection(BEACHES_COLLECTION)
+        .where("estado", "==", estado.upper())
+        .where("nome", "==", nome)
+        .stream()
+    )
+    if not docs:
         raise HTTPException(status_code=404, detail="Praia não encontrada")
-    return serialize_praia(praia)
+    return serialize_praia(docs[0].to_dict())
 
 @app.get("/beach/{nome}/forecast")
 def previsao_simples(nome: str):
-    praia = collection.find_one({"nome": nome})
-    if not praia:
+    docs = list(db.collection(BEACHES_COLLECTION).where("nome", "==", nome).stream())
+    if not docs:
         raise HTTPException(status_code=404, detail="Praia não encontrada")
 
+    praia = docs[0].to_dict()
     lat = praia["latitude"]
     lon = praia["longitude"]
 
@@ -105,9 +123,18 @@ def previsao_simples(nome: str):
     )
 
     try:
-        r1 = requests.get(url_marine)
-        r2 = requests.get(url_forecast)
-        r3 = requests.get(url_google, headers={"Content-Type": "application/json"})
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            future_marine = executor.submit(requests.get, url_marine, timeout=DEFAULT_TIMEOUT)
+            future_forecast = executor.submit(requests.get, url_forecast, timeout=DEFAULT_TIMEOUT)
+            future_google = executor.submit(
+                requests.get,
+                url_google,
+                headers={"Content-Type": "application/json"},
+                timeout=DEFAULT_TIMEOUT,
+            )
+            r1 = future_marine.result()
+            r2 = future_forecast.result()
+            r3 = future_google.result()
 
         if r3.status_code != 200:
             raise Exception(f"Erro Google API: {r3.text}")
@@ -143,17 +170,24 @@ def cadastrar_praia(data: dict):
     if not all(k in data for k in obrigatorios):
         raise HTTPException(status_code=400, detail="Campos obrigatórios ausentes")
 
-    collection.insert_one(data)
+    db.collection(BEACHES_COLLECTION).add(data)
     return {"mensagem": "Praia cadastrada com sucesso"}
 
 @app.post("/beaches/register-all")
 def cadastrar_lote(lista: list):
-    collection.insert_many(lista)
+    batch = db.batch()
+    col = db.collection(BEACHES_COLLECTION)
+    for item in lista:
+        doc_ref = col.document()
+        batch.set(doc_ref, item)
+    batch.commit()
     return {"mensagem": f"{len(lista)} praias inseridas com sucesso"}
 
 @app.delete("/beaches/{nome}")
 def deletar_praia(nome: str):
-    res = collection.delete_one({"nome": nome})
-    if res.deleted_count == 0:
+    docs = list(db.collection(BEACHES_COLLECTION).where("nome", "==", nome).stream())
+    if not docs:
         raise HTTPException(status_code=404, detail="Praia não encontrada para exclusão")
+    for doc in docs:
+        doc.reference.delete()
     return {"mensagem": "Praia removida com sucesso"}
