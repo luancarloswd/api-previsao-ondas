@@ -282,11 +282,25 @@ def animate():
 
     fig_w = max(1.0, float(w) / 100.0)
     fig_h = max(1.0, float(h) / 100.0)
-    fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=100)
+    # Cria a figura sem moldura e elimina qualquer plano de fundo branco. Ao passar
+    # frameon=False o matplotlib não desenha uma borda branca ao redor da
+    # subplot. Também removemos a face (patch) da figura e ajustamos o
+    # subplot para ocupar 100% do espaço disponível. Isso ajuda a evitar
+    # qualquer faixa branca ao redor do conteúdo renderizado.
+    fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=100, frameon=False)
+    fig.patch.set_alpha(0)  # fundo totalmente transparente
+    # Remove margens e preenche toda a figura
+    fig.subplots_adjust(0, 0, 1, 1)
+    ax.set_position([0, 0, 1, 1])
+    # Mostra a imagem de fundo e ajusta eixos para alinhar com o tamanho real
     ax.imshow(img)
     ax.set_xlim(0, w)
     ax.set_ylim(h, 0)
-    ax.axis('off')
+    # Remove eixos, ticks e margens da subplot
+    ax.set_axis_off()
+    ax.margins(0)
+    for spine in ax.spines.values():
+        spine.set_visible(False)
     u = ARROW_PIXELS * np.cos(theta)
     v = ARROW_PIXELS * np.sin(theta)
     quiv = ax.quiver(
@@ -327,7 +341,17 @@ def animate():
 
     try:
         gif_writer = animation.PillowWriter(fps=FPS)
-        ani.save(GIF_OUT, writer=gif_writer)
+        # Salva o GIF sem bordas: "tight" remove espaços em branco, pad_inches=0
+        # garante sem padding adicional, e transparente=True preserva transparência
+        ani.save(
+            GIF_OUT,
+            writer=gif_writer,
+            savefig_kwargs={
+                "bbox_inches": "tight",
+                "pad_inches": 0,
+                "transparent": True,
+            },
+        )
         print(f"GIF salvo em: {os.path.abspath(GIF_OUT)}")
     except Exception as e:
         print(f"Falha ao salvar GIF: {e}")
@@ -338,7 +362,16 @@ def animate():
                 fps=FPS, codec='libx264', bitrate=2200,
                 extra_args=['-pix_fmt', 'yuv420p'],
             )
-            ani.save(MP4_OUT, writer=mp4_writer)
+            # Salva o MP4 com os mesmos ajustes de corte (transparência não faz efeito
+            # em vídeos, mas o bbox/tight remove espaços em branco). pad_inches=0
+            ani.save(
+                MP4_OUT,
+                writer=mp4_writer,
+                savefig_kwargs={
+                    "bbox_inches": "tight",
+                    "pad_inches": 0,
+                },
+            )
             print(f"MP4 salvo em: {os.path.abspath(MP4_OUT)}")
         except Exception as e:
             print(f"FFmpeg encontrado, mas falhou ao gerar MP4: {e}")
