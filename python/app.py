@@ -29,17 +29,15 @@ def deg_to_cardinal(deg):
 
 app = Flask(__name__)
 app.url_map.strict_slashes = False
-# Garante que a serialização NÃO ordene chaves automaticamente (Flask >= 2.2)
 try:
     app.json.sort_keys = False
 except Exception:
     pass
-# Compatibilidade com versões anteriores do Flask
 app.config["JSON_SORT_KEYS"] = False
 app.config["JSONIFY_PRETTYPRINT_REGULAR"] = False
 CORS(app)
 
-GOOGLE_API_KEY = "AIzaSyByiDrtIP05T3fIhFWejFgFvhWmjVk5Ju4"
+GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
 BEACHES_COLLECTION = os.getenv("BEACHES_COLLECTION", "beaches")
 TIMEZONE = os.getenv("TIMEZONE", "America/Sao_Paulo")
 FIREBASE_PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID")
@@ -82,7 +80,6 @@ def _doc_to_beach(doc):
 
 def _reorder_beach_payload(d: dict) -> OrderedDict:
     ordered = OrderedDict()
-    # Ordem fixa
     order_keys = [
         "name", "neighborhood", "city", "state",
         "latitude", "longitude", "google_maps",
@@ -91,7 +88,6 @@ def _reorder_beach_payload(d: dict) -> OrderedDict:
     for key in order_keys:
         if key in d:
             ordered[key] = d[key]
-    # Adiciona demais campos que não estão na ordem fixa
     for key, value in d.items():
         if key not in ordered:
             ordered[key] = value
@@ -233,6 +229,25 @@ def forecast_by_name_only(name):
         return jsonify({"error": "Beach not found"}), 404
     return app.response_class(
         json.dumps(build_beach_entry(docs[0]), ensure_ascii=False),
+        mimetype="application/json"
+    )
+
+@app.get("/beaches")
+def get_all_beaches():
+    docs = list(db.collection(BEACHES_COLLECTION).stream())
+    beaches = [build_beach_entry(doc) for doc in docs]
+    return app.response_class(
+        json.dumps(beaches, ensure_ascii=False),
+        mimetype="application/json"
+    )
+
+@app.get("/beaches/<state>")
+def get_beaches_by_state(state):
+    state = (state or "").upper()
+    docs = list(db.collection(BEACHES_COLLECTION).where("state", "==", state).stream())
+    beaches = [build_beach_entry(doc) for doc in docs]
+    return app.response_class(
+        json.dumps(beaches, ensure_ascii=False),
         mimetype="application/json"
     )
 
