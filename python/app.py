@@ -1,5 +1,5 @@
 from urllib.parse import unquote
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify
 from flask_cors import CORS
 import os, json, base64, requests
 from requests.adapters import HTTPAdapter
@@ -76,59 +76,18 @@ def _doc_to_beach(doc):
 
 def _reorder_beach_payload(d: dict) -> OrderedDict:
     ordered = OrderedDict()
-    # Primeiro os campos de identificação e localização
-    for k in ["name", "neighborhood", "city", "state", "latitude", "longitude", "google_maps"]:
-        if k in d:
-            ordered[k] = d[k]
-
-    # Depois o forecast
-    if isinstance(d.get("forecast"), list):
-        new_forecast = []
-        for item in d.get("forecast"):
-            if isinstance(item, dict):
-                fc_order = [
-                    "time", "wave_height_m", "wave_period_s", "wave_direction_deg",
-                    "sea_surface_temperature_c", "air_temperature_c",
-                    "wind_speed_kmh", "wind_direction_deg"
-                ]
-                fc_ord = OrderedDict()
-                for fk in fc_order:
-                    if fk in item:
-                        fc_ord[fk] = item[fk]
-                for fk, fv in item.items():
-                    if fk not in fc_ord:
-                        fc_ord[fk] = fv
-                new_forecast.append(fc_ord)
-            else:
-                new_forecast.append(item)
-        ordered["forecast"] = new_forecast
-
-    # Depois o google_weather
-    if isinstance(d.get("google_weather"), dict):
-        gw = d.get("google_weather") or {}
-        gw_order = [
-            "condition_text", "icon_url", "temperature_c", "apparent_temperature_c",
-            "dew_point_c", "heat_index_c", "wind_chill_c", "humidity_percent",
-            "uv_index", "pressure_mbar", "wind_direction", "wind_cardinal",
-            "wind_speed_kmh", "wind_gust_kmh", "visibility_km", "cloud_cover",
-            "thunder_probability", "precipitation_mm", "rain_probability", "condition"
-        ]
-        gw_ord = OrderedDict()
-        for kk in gw_order:
-            if kk in gw:
-                gw_ord[kk] = gw[kk]
-        for kk, vv in gw.items():
-            if kk not in gw_ord:
-                gw_ord[kk] = vv
-        ordered["google_weather"] = gw_ord
-
-    # Adiciona quaisquer outros campos restantes
-    for k, v in d.items():
-        if k not in ordered:
-            ordered[k] = v
-
+    order_keys = [
+        "name", "neighborhood", "city", "state",
+        "latitude", "longitude", "google_maps",
+        "forecast", "google_weather"
+    ]
+    for key in order_keys:
+        if key in d:
+            ordered[key] = d[key]
+    for key, value in d.items():
+        if key not in ordered:
+            ordered[key] = value
     return ordered
-
 
 def get_forecast_data(lat, lon):
     if lat is None or lon is None:
@@ -172,7 +131,6 @@ def get_forecast_data(lat, lon):
                 ("wave_period_s", as_float((hm.get("wave_period") or [None])[i])),
                 ("wave_direction_deg", as_float((hm.get("wave_direction") or [None])[i])),
                 ("sea_surface_temperature_c", as_float((hm.get("sea_surface_temperature") or [None])[i])),
-                ("swell_period_s", as_float((hm.get("swell_wave_period") or [None])[i])),
                 ("air_temperature_c", as_float((hw.get("temperature_2m") or [None])[i])),
                 ("wind_speed_kmh", as_float((hw.get("wind_speed_10m") or [None])[i])),
                 ("wind_direction_deg", as_float((hw.get("wind_direction_10m") or [None])[i]))
