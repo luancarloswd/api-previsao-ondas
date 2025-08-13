@@ -29,6 +29,12 @@ def deg_to_cardinal(deg):
 
 app = Flask(__name__)
 app.url_map.strict_slashes = False
+# Garante que a serialização NÃO ordene chaves automaticamente (Flask >= 2.2)
+try:
+    app.json.sort_keys = False
+except Exception:
+    pass
+# Compatibilidade com versões anteriores do Flask
 app.config["JSON_SORT_KEYS"] = False
 app.config["JSONIFY_PRETTYPRINT_REGULAR"] = False
 CORS(app)
@@ -76,6 +82,7 @@ def _doc_to_beach(doc):
 
 def _reorder_beach_payload(d: dict) -> OrderedDict:
     ordered = OrderedDict()
+    # Ordem fixa
     order_keys = [
         "name", "neighborhood", "city", "state",
         "latitude", "longitude", "google_maps",
@@ -84,6 +91,7 @@ def _reorder_beach_payload(d: dict) -> OrderedDict:
     for key in order_keys:
         if key in d:
             ordered[key] = d[key]
+    # Adiciona demais campos que não estão na ordem fixa
     for key, value in d.items():
         if key not in ordered:
             ordered[key] = value
@@ -212,7 +220,10 @@ def beach_by_state_and_name(state, name):
     docs = list(db.collection(BEACHES_COLLECTION).where("state", "==", state).where("name", "==", name).stream())
     if not docs:
         return jsonify({"error": "Beach not found"}), 404
-    return jsonify(build_beach_entry(docs[0]))
+    return app.response_class(
+        json.dumps(build_beach_entry(docs[0]), ensure_ascii=False),
+        mimetype="application/json"
+    )
 
 @app.get("/beach/<name>/forecast")
 def forecast_by_name_only(name):
@@ -220,7 +231,10 @@ def forecast_by_name_only(name):
     docs = list(db.collection(BEACHES_COLLECTION).where("name", "==", name).stream())
     if not docs:
         return jsonify({"error": "Beach not found"}), 404
-    return jsonify(build_beach_entry(docs[0]))
+    return app.response_class(
+        json.dumps(build_beach_entry(docs[0]), ensure_ascii=False),
+        mimetype="application/json"
+    )
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.getenv("PORT", 8080)))
