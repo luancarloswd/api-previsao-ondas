@@ -37,7 +37,7 @@ app.config["JSON_SORT_KEYS"] = False
 app.config["JSONIFY_PRETTYPRINT_REGULAR"] = False
 CORS(app)
 
-GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
+GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY") or "AIzaSyByiDrtIP05T3fIhFWejFgFvhWmjVk5Ju4"
 BEACHES_COLLECTION = os.getenv("BEACHES_COLLECTION", "beaches")
 TIMEZONE = os.getenv("TIMEZONE", "America/Sao_Paulo")
 FIREBASE_PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID")
