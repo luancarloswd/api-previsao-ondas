@@ -1,4 +1,4 @@
-from urllib.parse import unquote
+from urllib.parse import unquotefrom urllib.parse import unquote
 from flask import Flask, jsonify
 from flask_cors import CORS
 import os, json, base64, requests
@@ -103,3 +103,5 @@ def get_beaches_by_state(state):
     ),
         mimetype="application/json"
     )
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.getenv("PORT", 8080)))
