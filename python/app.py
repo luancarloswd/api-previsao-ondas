@@ -273,7 +273,7 @@ def beach_forecast_by_name(name):
     
 @app.get("/ondas.gif")
 def serve_ondas_gif():
-    gif_path = os.path.join(os.path.dirname(__file__), "python", "ondas.gif")
+    gif_path = os.path.join(os.path.dirname(__file__), "ondas.gif")
     if not os.path.exists(gif_path):
         return jsonify({"error": "Arquivo não encontrado"}), 404
     return send_file(gif_path, mimetype="image/gif")
