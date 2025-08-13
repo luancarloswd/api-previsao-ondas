@@ -42,31 +42,6 @@ GIF_OUT = os.path.join(OUTPUT_DIR, "ondas.gif")
 MP4_OUT = os.path.join(OUTPUT_DIR, "ondas.mp4")
 
 
-def remove_white_borders(gif_path: str) -> None:
-    """Remove bordas brancas tornando-as transparentes em todos os frames."""
-    with Image.open(gif_path) as im:
-        frames: list[Image.Image] = []
-        durations: list[int] = []
-        for frame in range(getattr(im, "n_frames", 1)):
-            im.seek(frame)
-            rgba = im.convert("RGBA")
-            data = np.array(rgba)
-            r, g, b, a = data.T
-            mask = (r > 240) & (g > 240) & (b > 240)
-            data[..., 3][mask] = 0
-            frames.append(Image.fromarray(data, mode="RGBA"))
-            durations.append(im.info.get("duration", 0))
-        frames[0].save(
-            gif_path,
-            save_all=True,
-            append_images=frames[1:],
-            duration=durations,
-            loop=0,
-            disposal=2,
-            transparency=0,
-        )
-
-
 def _has_ffmpeg() -> bool:
     if _FFMPEG_BIN and os.path.exists(_FFMPEG_BIN):
         return True
@@ -353,7 +328,6 @@ def animate():
     try:
         gif_writer = animation.PillowWriter(fps=FPS)
         ani.save(GIF_OUT, writer=gif_writer)
-        remove_white_borders(GIF_OUT)
         print(f"GIF salvo em: {os.path.abspath(GIF_OUT)}")
     except Exception as e:
         print(f"Falha ao salvar GIF: {e}")
